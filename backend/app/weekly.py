@@ -1,6 +1,7 @@
 """Weekly read model reusing the authoritative profit bridge and LLM provider."""
 import json
 import re
+from collections import Counter
 from datetime import date, timedelta
 from typing import TypedDict
 
@@ -11,7 +12,7 @@ from sqlalchemy import select
 from .audit import record
 from .errors import DomainError
 from .inventory import InventoryPolicy, inventory_report
-from .metrics import analyze_drivers, build_report, fetch_metrics, ledger_fingerprint, verify_evidence
+from .metrics import MONEY_FIELDS, aggregate_campaigns, analyze_drivers, build_report, fetch_metrics, ledger_fingerprint, verify_evidence
 from .models import Order, SourceRecord, Store, WeeklyReport, new_id, utcnow
 from .pricing import suggest_price
 from .schemas import MetricsInput, Period, StrictModel
@@ -37,7 +38,7 @@ def weekly_data(session, tenant_id, request):
     today = utcnow().date()
     latest_complete = today - timedelta(days=today.weekday() + 1)
     end = request.end_date or latest_complete
-    if end > latest_complete or end.weekday() != 6:
+    if end > latest_complete or end.weekday() != 6 or end.toordinal() < 14:
         raise DomainError('weekly_period_invalid', '周报结束日必须是最近完整自然周或更早的周日 UTC', 422)
     scope = MetricsInput(period=Period(start_date=end - timedelta(days=6), end_date=end), store_id=request.store_id)
     report = build_report(fetch_metrics(session, scope, tenant_id))
@@ -45,23 +46,25 @@ def weekly_data(session, tenant_id, request):
     if report.data_quality.complete:
         verify_evidence(report, findings)
     inventory = inventory_report(session, tenant_id, end, request.store_id, request.inventory_policy)
-    stores = session.scalars(select(Store).where(Store.tenant_id == tenant_id)).all()
+    stores = select(Store).where(Store.tenant_id == tenant_id)
+    if scope.store_id:
+        stores = stores.where(Store.id == scope.store_id)
+    inventory_by_sku = {(row['store_id'], row['sku']): row for row in inventory['items']}
+    risk_counts = Counter(row['store_id'] for row in inventory['items'] if row['risk'] in ('CRITICAL', 'HIGH'))
     comparison, evidence, diagnostics, pricing_suggestions = [], list(findings.evidence), [], []
-    for store in stores:
-        if request.store_id and store.id != request.store_id:
-            continue
-        detail = build_report(fetch_metrics(session, scope.model_copy(update={'store_id': store.id}), tenant_id))
-        comparison.append({'store_id': store.id, 'name': store.name, 'current': detail.current.model_dump(), 'previous': detail.previous.model_dump(), 'profit_delta': detail.current.net_profit - detail.previous.net_profit, 'risk_skus': sum(x['store_id'] == store.id and x['risk'] in ('CRITICAL', 'HIGH') for x in inventory['items']), 'data_quality': detail.data_quality.model_dump()})
-        for ev in analyze_drivers(detail).evidence:
+    for store in session.scalars(stores):
+        detail = report if scope.store_id else build_report(fetch_metrics(session, scope.model_copy(update={'store_id': store.id}), tenant_id))
+        comparison.append({'store_id': store.id, 'name': store.name, 'current': detail.current.model_dump(), 'previous': detail.previous.model_dump(), 'profit_delta': detail.current.net_profit - detail.previous.net_profit, 'risk_skus': risk_counts[store.id], 'data_quality': detail.data_quality.model_dump()})
+        for ev in (findings if scope.store_id else analyze_drivers(detail)).evidence:
             # Portfolio ev-volume/ev-price/ev-mix/ev-residual already cite the sales split.
             # Repeating them per store duplicates the same integers and breaks the 16 KB tool cap.
             if ev['id'] in {'ev-volume', 'ev-price', 'ev-mix', 'ev-residual'}:
                 continue
             evidence.append(dict(ev, id=store.id + ':' + ev['id']))
         for sku in detail.sku_breakdown:
-            bridge = {k: (sku['current'][k] - sku['previous'][k]) * (1 if k == 'sales' else -1) for k in ('sales', 'discounts', 'refunds', 'cogs', 'ad_spend', 'fulfillment', 'platform_fees', 'other_costs')}
+            bridge = {k: (sku['current'][k] - sku['previous'][k]) * (1 if k == 'sales' else -1) for k in MONEY_FIELDS}
             diagnostics.append(dict(sku, store_id=store.id, bridge=bridge, refund_delta=sku['current']['refunds'] - sku['previous']['refunds'], ad_growth_alert=sku['ad_spend_delta'] > 0 and sku['current']['ad_spend'] > sku['previous']['ad_spend'] * 2))
-            inventory_row = next((item for item in inventory['items'] if item['store_id'] == store.id and item['sku'] == sku['sku']), None)
+            inventory_row = inventory_by_sku.get((store.id, sku['sku']))
             # Optional fee columns default to zero on import, so a zero sum does not
             # prove a cost basis. Leave costs_known false and abstain in that case.
             suggestion = suggest_price(
@@ -73,41 +76,22 @@ def weekly_data(session, tenant_id, request):
             suggestion = dict(suggestion, store_id=store.id, sku=sku['sku'], evidence_id=f"{store.id}:sku:{sku['sku']}:pricing")
             pricing_suggestions.append(suggestion)
             evidence.append({"id": suggestion["evidence_id"], "source": "deterministic.pricing", "value": suggestion})
-    ad_records = session.scalars(select(SourceRecord).where(
+    source_query = select(SourceRecord).where(
         SourceRecord.tenant_id == tenant_id,
-        SourceRecord.kind == 'ads',
-        SourceRecord.date.between(scope.period.start_date, end),
-    )).all()
-    campaign_map = {}
-    for record in ad_records:
-        if request.store_id and record.store_id != request.store_id:
-            continue
-        cid = record.payload.get("campaign_id") or "default"
-        key = (record.store_id, cid)
-        if key not in campaign_map:
-            campaign_map[key] = {
-                "store_id": record.store_id,
-                "campaign_id": cid,
-                "campaign_name": record.payload.get("campaign_name") or cid,
-                "ad_spend": 0,
-                "attributed_sales": 0,
-                "attributed_orders": 0,
-                "clicks": 0,
-                "impressions": 0,
-                "evidence_id": f"{record.store_id}:campaign:{cid}",
-            }
-        c = campaign_map[key]
-        c["ad_spend"] += record.payload.get("ad_spend", 0)
-        c["attributed_sales"] += record.payload.get("attributed_sales", 0)
-        c["attributed_orders"] += record.payload.get("attributed_orders", 0)
-        c["clicks"] += record.payload.get("clicks", 0)
-        c["impressions"] += record.payload.get("impressions", 0)
-    campaign_diagnostics = sorted(campaign_map.values(), key=lambda x: (x["store_id"], -x["ad_spend"]))
+        SourceRecord.date.between(report.previous_period.start_date, end),
+    )
+    order_query = select(Order.id).where(Order.tenant_id == tenant_id, Order.date.between(report.previous_period.start_date, end))
+    if scope.store_id:
+        source_query = source_query.where(SourceRecord.store_id == scope.store_id)
+        order_query = order_query.where(Order.store_id == scope.store_id)
+    sources = session.scalars(source_query).all()
+    campaign_diagnostics = aggregate_campaigns((
+        record for record in sources if record.kind == 'ads' and record.date >= scope.period.start_date
+    ), engagement=True)
+    campaign_diagnostics.sort(key=lambda x: (x["store_id"], -x["ad_spend"]))
     evidence.extend({"id": c["evidence_id"], "source": "deterministic.campaigns", "value": c} for c in campaign_diagnostics)
     evidence.extend({'id': x['evidence_id'], 'source': 'source_records', 'value': x} for x in inventory['items'])
-    sources = session.scalars(select(SourceRecord).where(SourceRecord.tenant_id == tenant_id, SourceRecord.date.between(report.previous_period.start_date, end))).all()
-    orders = session.scalars(select(Order).where(Order.tenant_id == tenant_id, Order.date.between(report.previous_period.start_date, end))).all()
-    return {'period': scope.period.model_dump(mode='json'), 'metrics': report.model_dump(mode='json'), 'findings': findings.model_dump(mode='json'), 'stores': comparison, 'sku_diagnostics': sorted(diagnostics, key=lambda x: x['profit_delta']), 'inventory': inventory, 'pricing_suggestions': pricing_suggestions, 'campaign_diagnostics': campaign_diagnostics, 'evidence': evidence, 'ledger_fingerprint': ledger_fingerprint(session, scope, tenant_id), 'source_rows': [{'id': s.id, 'batch_id': s.batch_id, 'row': s.row_number, 'kind': s.kind} for s in sources if not request.store_id or s.store_id == request.store_id], 'order_ids': [o.id for o in orders if not request.store_id or o.store_id == request.store_id], 'simulation': True, 'limitations': ['会计贡献不证明业务因果', '量价拆解只解释销售额变化 不与净利润八项桥逐项恒等 也不证明业务因果 新建或下架 SKU 不估算缺失 ASP', '广告归因销售不计入利润桥', '广告增长超过上一周期两倍标记异常 上期为零时仅提示新花费', '数据覆盖不完整时金额仅为已导入账本合计 不代表完整经营表现', '调价建议只读 不执行改价']}
+    return {'period': scope.period.model_dump(mode='json'), 'metrics': report.model_dump(mode='json'), 'findings': findings.model_dump(mode='json'), 'stores': comparison, 'sku_diagnostics': sorted(diagnostics, key=lambda x: x['profit_delta']), 'inventory': inventory, 'pricing_suggestions': pricing_suggestions, 'campaign_diagnostics': campaign_diagnostics, 'evidence': evidence, 'ledger_fingerprint': ledger_fingerprint(session, scope, tenant_id), 'source_rows': [{'id': s.id, 'batch_id': s.batch_id, 'row': s.row_number, 'kind': s.kind} for s in sources], 'order_ids': session.scalars(order_query).all(), 'simulation': True, 'limitations': ['会计贡献不证明业务因果', '量价拆解只解释销售额变化 不与净利润八项桥逐项恒等 也不证明业务因果 新建或下架 SKU 不估算缺失 ASP', '广告归因销售不计入利润桥', '广告增长超过上一周期两倍标记异常 上期为零时仅提示新花费', '数据覆盖不完整时金额仅为已导入账本合计 不代表完整经营表现', '调价建议只读 不执行改价']}
 
 
 def explain_weekly(body, llm):

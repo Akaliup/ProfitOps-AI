@@ -126,9 +126,9 @@ test('失败状态展示与手动重试（真实 Worker）', async ({ page }) =>
   await page.goto('/')
   await expect(page.getByText('销售在增长，利润却没有跟上。')).toBeVisible()
   await page.getByRole('button', { name: /经营调查/ }).click()
-  // Another spec may have produced a newer analysis in the shared database;
-  // select the seeded failed one explicitly instead of relying on ordering.
-  await page.getByLabel('历史分析').selectOption(fixtures.failed_analysis_id)
+  // The workspace only shows a chooser when the tenant has multiple analyses.
+  const history = page.getByLabel('历史分析')
+  if (await history.isVisible()) await history.selectOption(fixtures.failed_analysis_id)
   await expect(page.getByText('llm_tool_execution_failed：工具执行失败：模拟账本不可用')).toBeVisible()
   await expect(page.getByText('尝试 3/3')).toBeVisible()
   await expect(page.getByRole('button', { name: '重新排队执行' })).toBeVisible()

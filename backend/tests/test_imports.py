@@ -47,6 +47,16 @@ def count(client, model):
         return session.scalar(select(func.count()).select_from(model))
 
 
+def test_streaming_upload_rejects_when_chunks_cross_limit(client, monkeypatch):
+    monkeypatch.setattr("app.main.IMPORT_MAX_BYTES", len(ORDER_CSV) - 1)
+    response = client.post(
+        "/api/imports/orders/preview", headers=csv_headers("demo-approver"),
+        content=iter([ORDER_CSV[:80].encode(), ORDER_CSV[80:].encode()]),
+    )
+    assert response.status_code == 413
+    assert count(client, ImportBatch) == 0
+
+
 def test_valid_orders_preview_does_not_write(client):
     before = count(client, Order)
     response = post_csv(client, "demo-approver", "orders", ORDER_CSV, "/preview")

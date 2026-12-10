@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -20,6 +20,18 @@ class Period(StrictModel):
             raise ValueError("单个周期最多 90 天")
         return self
 
+    @property
+    def days(self) -> int:
+        return (self.end_date - self.start_date).days + 1
+
+    def previous(self) -> "Period":
+        if self.start_date.toordinal() <= self.days:
+            raise ValueError("上一周期超出支持的日期范围")
+        return Period(
+            start_date=self.start_date - timedelta(days=self.days),
+            end_date=self.start_date - timedelta(days=1),
+        )
+
 
 class AnalysisRequest(StrictModel):
     start_date: date | None = None
@@ -31,13 +43,18 @@ class AnalysisRequest(StrictModel):
         if (self.start_date is None) != (self.end_date is None):
             raise ValueError("必须同时提供开始和结束日期")
         if self.start_date is not None:
-            Period(start_date=self.start_date, end_date=self.end_date)
+            Period(start_date=self.start_date, end_date=self.end_date).previous()
         return self
 
 
 class MetricsInput(StrictModel):
     period: Period
     store_id: str | None = None
+
+    @model_validator(mode="after")
+    def validate_comparison(self):
+        self.period.previous()
+        return self
 
 
 class Totals(StrictModel):

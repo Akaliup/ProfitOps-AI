@@ -1,7 +1,10 @@
 """Nine-view workspace: ledger totals, proposals, margin floor, and offline evals."""
+from datetime import date
+
+import pytest
 from sqlalchemy import select
 
-from app.models import Execution, Order, Recommendation, Store
+from app.models import Execution, Order, Product, Recommendation, Store
 
 
 def _json(response):
@@ -110,6 +113,64 @@ def test_replenishment_excludes_overstock_and_execution_is_idempotent(client, an
     with client.app.state.factory() as session:
         executions = session.scalars(select(Execution).where(Execution.recommendation_id == body["id"])).all()
         assert len(executions) == 1
+
+
+@pytest.mark.parametrize("after_approval", [False, True])
+def test_newer_inventory_snapshot_invalidates_replenishment(client, analyst, approver, after_approval):
+    latest = client.get("/api/workspace/demo-csv/inventory", headers=approver).text
+    headers = {**approver, "Content-Type": "text/csv"}
+    older = latest.replace("2026-10-30", "2026-10-29")
+    imported = client.post("/api/data/inventory/commit", content=older, headers=headers)
+    assert imported.status_code == 200, imported.text
+    created = client.post("/api/proposals/replenishment", headers=analyst, json={})
+    assert created.status_code == 200, created.text
+    recommendation_id = created.json()["id"]
+    path = f"/api/recommendations/{recommendation_id}"
+    reason = {"reason": "复核补货证据"}
+    if after_approval:
+        approved = client.post(f"{path}/approve", headers=approver, json=reason)
+        assert approved.status_code == 200, approved.text
+
+    imported = client.post("/api/data/inventory/commit", content=latest, headers=headers)
+    assert imported.status_code == 200, imported.text
+    if after_approval:
+        response = client.post(f"{path}/execute", headers={**approver, "Idempotency-Key": "stale-replenishment"})
+        code, status = "approval_stale", "approved"
+    else:
+        response = client.post(f"{path}/approve", headers=approver, json=reason)
+        code, status = "recommendation_stale", "pending_approval"
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["code"] == code
+    assert client.get(path, headers=analyst).json()["status"] == status
+    with client.app.state.factory() as session:
+        assert session.scalar(select(Execution).where(Execution.recommendation_id == recommendation_id)) is None
+
+
+def test_replenishment_over_line_limit_returns_422(client, analyst, monkeypatch):
+    monkeypatch.setattr("app.proposals.replenishment_lines", lambda *args: [{}] * 501)
+    response = client.post("/api/proposals/replenishment", headers=analyst, json={})
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["code"] == "replenishment_scope_too_large"
+
+
+def test_price_review_works_when_current_asp_rounds_to_zero(client, analyst):
+    day = date(2026, 10, 30)
+    with client.app.state.factory.begin() as session:
+        orders = session.scalars(select(Order).join(Product, Product.id == Order.product_id).where(
+            Order.tenant_id == "demo", Order.store_id == "us-store", Order.date == day,
+            Product.tenant_id == "demo", Product.sku == "TRAVEL-BAG-01",
+        )).all()
+        assert sum(row.quantity for row in orders) > 2
+        for index, order in enumerate(orders):
+            order.sales = int(index == 0)
+            order.discounts = order.refunds = 0
+    response = client.post("/api/proposals/price", headers=analyst, json={
+        "start_date": str(day), "end_date": str(day), "store_id": "us-store",
+        "sku": "TRAVEL-BAG-01", "proposed_price_cents": 10000,
+    })
+    assert response.status_code == 200, response.text
+    basis = response.json()["body"]["proposal"]["basis"]
+    assert basis["sales"] == 1 and basis["current_asp"] == 0 and basis["current_margin_pct"] is None
 
 
 def test_margin_redline_blocks_approve_and_forced_execute(client, analyst, approver):

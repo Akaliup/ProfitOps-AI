@@ -147,10 +147,12 @@ export interface Recommendation {
     approval?: ApprovalSnapshot | null;
     proposal?: {
       kind?: string;
+      as_of?: string;
       margin_check?: { ok: boolean; text: string; margin_pct?: number; floor_pct?: number };
+      basis?: { units: number; sales: number; cogs: number; discounts: number; platform_fees: number; current_asp: number; current_margin_pct: number | null; formula: string };
       diffs?: { item: string; before: string; after: string }[];
       evidence_notes?: string[];
-      lines?: { sku: string; store_id: string; reorder_quantity: number; risk: string; coverage_days?: string | null }[];
+      lines?: { sku: string; store_id: string; reorder_quantity: number; risk: string; coverage_days?: string | null; evidence_id?: string }[];
       campaigns_note?: string;
     } | null;
   };

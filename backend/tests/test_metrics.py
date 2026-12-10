@@ -49,11 +49,32 @@ def test_equal_length_scope_and_store(client, analyst):
     assert len(result["trend"]) == 14
 
 
-@pytest.mark.parametrize("query", ["start_date=2026-10-30", "start_date=2026-10-30&end_date=2026-10-01", "start_date=2026-01-01&end_date=2026-10-30"])
+@pytest.mark.parametrize("query", ["start_date=2026-10-30", "start_date=2026-10-30&end_date=2026-10-01", "start_date=2026-01-01&end_date=2026-10-30", "start_date=0001-01-01&end_date=0001-01-01"])
 def test_invalid_ranges(client, analyst, query):
     response = client.get(f"/api/metrics?{query}", headers=analyst)
     assert response.status_code == 422
     assert "request_id" in response.json()
+
+
+def test_order_aggregate_preserves_cents_beyond_sqlite_sum_limit(client, analyst):
+    day = date(2026, 10, 30)
+    sale = 2**62 + 1
+    with client.app.state.factory.begin() as session:
+        orders = session.scalars(select(Order).where(Order.date == day)).all()
+        key = orders[0].store_id, orders[0].product_id
+        matching = [order for order in orders if (order.store_id, order.product_id) == key]
+        assert len(matching) >= 2
+        expected = sum(order.sales for order in orders)
+        for order in matching[:2]:
+            expected += sale - order.sales
+            order.sales = sale
+
+    response = client.get(f"/api/metrics?start_date={day}&end_date={day}", headers=analyst)
+    assert response.status_code == 200, response.text
+    report = response.json()
+    assert report["current"]["sales"] == expected == sum(row["current"]["sales"] for row in report["sku_breakdown"])
+    assert report["trend"][-1]["sales"] == expected
+    assert report["bridge_verified"]
 
 
 def test_missing_and_incomplete_records_block_evidence(client):

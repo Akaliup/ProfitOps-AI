@@ -18,16 +18,15 @@ from sqlalchemy.orm import Session
 
 from .audit import record
 from .errors import DomainError
-from .inventory import InventoryPolicy, inventory_report
-from .metrics import analyze_drivers, build_report, fetch_metrics, ledger_fingerprint
+from .inventory import replenishment_lines
+from .metrics import analyze_drivers, build_report, fetch_metrics, ledger_fingerprint, resolve_query_scope
 from .models import Analysis, Order, Product, Recommendation, Store, new_id, utcnow
 from .schemas import MetricsInput, StrictModel
 from .security import Actor, require_role, scoped_idempotency_key
-from .services import SimulationAction, plan_action
+from .services import MAX_REPLENISHMENT_LINES, SimulationAction, plan_action
 
 
 MARGIN_FLOOR = Decimal("28")
-REORDER_RISKS = {"CRITICAL", "HIGH", "MEDIUM"}
 
 
 class ProposalScope(StrictModel):
@@ -51,17 +50,6 @@ def deal_margin_pct(price_cents: int, unit_cogs: Decimal, platform_fee: Decimal,
         raise DomainError("invalid_price", "售价必须为正整数美分", 422)
     profit = Decimal(price_cents) - unit_cogs - platform_fee - promo
     return profit / Decimal(price_cents) * Decimal(100)
-
-
-def _scope(session: Session, tenant_id: str, start: date | None, end: date | None, store_id: str | None) -> MetricsInput:
-    from .metrics import resolve_scope
-    from .schemas import AnalysisRequest
-
-    try:
-        request = AnalysisRequest(start_date=start, end_date=end, store_id=store_id)
-    except ValueError as exc:
-        raise DomainError("invalid_period", str(exc), 422) from exc
-    return resolve_scope(session, request, tenant_id)
 
 
 def _report(session, tenant_id, scope: MetricsInput):
@@ -171,40 +159,24 @@ def _save(
     return row, False
 
 
-def _lines_from_inventory(session, tenant_id, as_of: date, store_id: str | None) -> list[dict]:
-    report = inventory_report(session, tenant_id, as_of, store_id, InventoryPolicy())
-    lines = []
-    for item in report["items"]:
-        quantity = item.get("reorder_quantity") or 0
-        if item.get("risk") not in REORDER_RISKS or not quantity:
-            continue
-        if item.get("status") in {"insufficient_data", "no_demand"}:
-            continue
-        lines.append({
-            "store_id": item["store_id"], "sku": item["sku"], "product_id": item["product_id"],
-            "on_hand": item.get("on_hand"), "available": item.get("available"),
-            "reorder_quantity": quantity, "risk": item["risk"],
-            "coverage_days": item.get("coverage_days"),
-            "evidence_id": item.get("evidence_id"),
-            "daily_sales": item.get("daily_sales"),
-        })
-    lines.sort(key=lambda row: (-row["reorder_quantity"], row["sku"]))
-    return lines
-
-
 def create_replenishment(session: Session, actor: Actor, request_id: str, payload: ProposalScope):
     require_role(actor, "analyst", "approver")
-    scope = _scope(session, actor.tenant_id, payload.start_date, payload.end_date, payload.store_id)
+    scope = resolve_query_scope(session, actor.tenant_id, payload.start_date, payload.end_date, payload.store_id)
     as_of = payload.as_of or scope.period.end_date
     if as_of > utcnow().date():
         raise DomainError("invalid_period", "库存时点不能晚于今天", 422)
     report, findings = _report(session, actor.tenant_id, scope)
-    lines = _lines_from_inventory(session, actor.tenant_id, as_of, payload.store_id)
+    lines = replenishment_lines(session, actor.tenant_id, as_of, payload.store_id)
     if not lines:
         raise DomainError(
             "no_replenishment",
             "没有低于补货门槛的 SKU。超储和数据不足的 SKU 不会进入提案。请先导入库存快照。",
             409, {"as_of": str(as_of)},
+        )
+    if len(lines) > MAX_REPLENISHMENT_LINES:
+        raise DomainError(
+            "replenishment_scope_too_large", "补货明细超过单次上限，请缩小店铺范围", 422,
+            {"line_count": len(lines), "max_lines": MAX_REPLENISHMENT_LINES},
         )
     primary = lines[0]
     action = SimulationAction(
@@ -238,7 +210,7 @@ def create_replenishment(session: Session, actor: Actor, request_id: str, payloa
 
 def create_budget(session: Session, actor: Actor, request_id: str, payload: ProposalScope):
     require_role(actor, "analyst", "approver")
-    scope = _scope(session, actor.tenant_id, payload.start_date, payload.end_date, payload.store_id)
+    scope = resolve_query_scope(session, actor.tenant_id, payload.start_date, payload.end_date, payload.store_id)
     report, findings = _report(session, actor.tenant_id, scope)
     if not findings.anomaly:
         raise DomainError("no_anomaly", "当前周期没有销售涨、利润降的异常，不生成预算提案", 409)
@@ -306,7 +278,7 @@ def _price_basis(session, tenant_id: str, scope: MetricsInput, store_id: str, sk
 
 def create_price_review(session: Session, actor: Actor, request_id: str, payload: PriceProposalInput):
     require_role(actor, "analyst", "approver")
-    scope = _scope(session, actor.tenant_id, payload.start_date, payload.end_date, payload.store_id)
+    scope = resolve_query_scope(session, actor.tenant_id, payload.start_date, payload.end_date, payload.store_id)
     report, findings = _report(session, actor.tenant_id, scope)
     basis = _price_basis(session, actor.tenant_id, scope, payload.store_id, payload.sku)
     units = Decimal(basis["units"])
@@ -317,7 +289,11 @@ def create_price_review(session: Session, actor: Actor, request_id: str, payload
     shown = float(margin.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
     ok = margin >= MARGIN_FLOOR
     current_platform = Decimal(basis["current_asp"]) * Decimal(basis["platform_fees"]) / Decimal(basis["sales"])
-    current_margin = deal_margin_pct(basis["current_asp"], unit_cogs, current_platform, promo)
+    current_margin = (
+        deal_margin_pct(basis["current_asp"], unit_cogs, current_platform, promo)
+        .quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if basis["current_asp"] else None
+    )
     action = SimulationAction(
         type="simulate_price_review", product_id=basis["product"].id, sku=payload.sku,
         source_period=report.period.model_dump(mode="json"),
@@ -340,12 +316,12 @@ def create_price_review(session: Session, actor: Actor, request_id: str, payload
             "units": basis["units"], "sales": basis["sales"], "cogs": basis["cogs"],
             "discounts": basis["discounts"], "platform_fees": basis["platform_fees"],
             "current_asp": basis["current_asp"],
-            "current_margin_pct": float(current_margin.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
+            "current_margin_pct": float(current_margin) if current_margin is not None else None,
             "formula": "成交毛利 = 拟售价 − 单位采购成本 − 按历史费率估算的平台费 − 单位促销分摊",
         },
         "diffs": [
             {"item": "售价（美分）", "before": str(basis["current_asp"]), "after": str(payload.proposed_price_cents)},
-            {"item": "成交毛利率", "before": f"{current_margin.quantize(Decimal('0.01'))}%", "after": f"{shown:.2f}%"},
+            {"item": "成交毛利率", "before": f"{current_margin:.2f}%" if current_margin is not None else "暂无可比基数", "after": f"{shown:.2f}%"},
             {"item": "红线", "before": f"{MARGIN_FLOOR}%", "after": "通过" if ok else "未通过"},
         ],
         "evidence_notes": [

@@ -1,9 +1,12 @@
 import hashlib
 import json
+from collections import Counter
 from datetime import timedelta
 from decimal import Decimal, ROUND_HALF_UP
+from itertools import islice
 
-from sqlalchemy import func, select
+from sqlalchemy import func, literal, select
+from sqlalchemy.exc import OperationalError
 
 from .errors import DomainError
 from .models import DailyOperation, Order, Product, Store
@@ -13,6 +16,7 @@ from .schemas import (
 )
 
 MONEY_FIELDS = ("sales", "discounts", "refunds", "cogs", "ad_spend", "fulfillment", "platform_fees", "other_costs")
+ORDER_FIELDS = tuple(field for field in MONEY_FIELDS if field != "ad_spend")
 LABELS = {
     "sales": "销售额", "discounts": "折扣", "refunds": "退款", "cogs": "采购成本",
     "ad_spend": "广告支出", "fulfillment": "物流履约", "platform_fees": "平台手续费", "other_costs": "其他可变成本",
@@ -31,11 +35,17 @@ def calculate_totals(totals: Totals) -> Totals:
     return totals.model_copy(update={"net_sales": net_sales, "net_profit": profit, "margin_pct": rounded_ratio(profit, net_sales)})
 
 
+def resolve_query_scope(session, tenant_id, start_date, end_date, store_id) -> MetricsInput:
+    try:
+        request = AnalysisRequest(start_date=start_date, end_date=end_date, store_id=store_id)
+    except ValueError as exc:
+        raise DomainError("invalid_period", str(exc), 422) from exc
+    return resolve_scope(session, request, tenant_id)
+
+
 def resolve_scope(session, request: AnalysisRequest, tenant_id: str = "demo") -> MetricsInput:
-    if request.store_id:
-        store = session.scalar(select(Store).where(Store.id == request.store_id, Store.tenant_id == tenant_id))
-        if store is None:
-            raise DomainError("store_not_found", "店铺不存在", 404)
+    if request.store_id and session.scalar(_scoped_stores(tenant_id, request.store_id)) is None:
+        raise DomainError("store_not_found", "店铺不存在", 404)
     if request.start_date is not None:
         period = Period(start_date=request.start_date, end_date=request.end_date)
     else:
@@ -44,61 +54,83 @@ def resolve_scope(session, request: AnalysisRequest, tenant_id: str = "demo") ->
         )
         if last_day is None:
             raise DomainError("no_data", "尚无经营数据，请初始化演示数据", 409)
+        if last_day.toordinal() < 60:
+            raise DomainError("invalid_period", "账本日期无法覆盖默认报告与上一周期", 422)
         period = Period(start_date=last_day - timedelta(days=29), end_date=last_day)
     return MetricsInput(period=period, store_id=request.store_id)
 
 
+def _scoped_stores(tenant_id, store_id):
+    query = select(Store.id).where(Store.tenant_id == tenant_id)
+    return query.where(Store.id == store_id) if store_id else query
+
+
+def _ledger_rows(model, tenant_id, scope, previous):
+    return select(model).where(
+        model.tenant_id == tenant_id, model.date.between(previous.start_date, scope.period.end_date),
+        model.store_id.in_(_scoped_stores(tenant_id, scope.store_id)),
+    )
+
+
+def _order_amounts(session, query):
+    amounts = [getattr(Order, field) for field in ORDER_FIELDS]
+    keys = (Order.date, Order.product_id)
+    grouped = query.with_only_columns(
+        *keys, *(func.sum(column) for column in amounts), func.count(), func.sum(Order.quantity),
+    ).group_by(*keys)
+    try:
+        # Materialize grouped results before updating totals so overflow can retry safely.
+        return session.execute(grouped).all()
+    except OperationalError as exc:
+        if session.get_bind().dialect.name != "sqlite" or str(exc.orig) != "integer overflow":
+            raise
+        # SQLite SUM uses signed 64-bit integers. Python preserves exact cents beyond that range.
+        return session.execute(query.with_only_columns(*keys, *amounts, literal(1), Order.quantity))
+
+
 def fetch_metrics(session, scope: MetricsInput, tenant_id: str = "demo") -> RawMetrics:
-    days = (scope.period.end_date - scope.period.start_date).days + 1
-    previous = Period(start_date=scope.period.start_date - timedelta(days=days), end_date=scope.period.start_date - timedelta(days=1))
-    store_query = select(Store).where(Store.tenant_id == tenant_id)
-    if scope.store_id:
-        store_query = store_query.where(Store.id == scope.store_id)
-    stores = session.scalars(store_query).all()
+    days = scope.period.days
+    previous = scope.period.previous()
+    stores = session.scalars(_scoped_stores(tenant_id, scope.store_id).order_by(Store.id)).all()
     if scope.store_id and not stores:
         raise DomainError("store_not_found", "店铺不存在", 404)
     products = session.scalars(select(Product).where(Product.tenant_id == tenant_id).order_by(Product.sku)).all()
-    store_ids = [store.id for store in stores]
-    orders = session.scalars(select(Order).where(
-        Order.tenant_id == tenant_id,
-        Order.date.between(previous.start_date, scope.period.end_date), Order.store_id.in_(store_ids),
-    )).all()
-    operations = session.scalars(select(DailyOperation).where(
-        DailyOperation.tenant_id == tenant_id,
-        DailyOperation.date.between(previous.start_date, scope.period.end_date), DailyOperation.store_id.in_(store_ids),
-    )).all()
-    daily = {previous.start_date + timedelta(days=i): Totals() for i in range(days * 2)}
-    sku = {product.id: {"current": Totals(), "previous": Totals(), "product": product, "inventory": 0, "inbound_inventory": 0} for product in products}
-    current = Totals()
-    prior = Totals()
-    for order in orders:
-        current_period = order.date >= scope.period.start_date
-        targets = [daily[order.date], current if current_period else prior, sku[order.product_id]["current" if current_period else "previous"]]
-        for target in targets:
-            for field in MONEY_FIELDS:
-                if field != "ad_spend":
-                    setattr(target, field, getattr(target, field) + getattr(order, field))
-            target.orders += 1
-            target.units += order.quantity
-    for operation in operations:
-        current_period = operation.date >= scope.period.start_date
-        for target in [daily[operation.date], current if current_period else prior, sku[operation.product_id]["current" if current_period else "previous"]]:
-            target.ad_spend += operation.ad_spend
-        if operation.date == scope.period.end_date:
-            sku[operation.product_id]["inventory"] += operation.inventory
-            sku[operation.product_id]["inbound_inventory"] += operation.inbound_inventory
-    observed = {(row.store_id, row.product_id, row.date) for row in operations}
+    daily = {previous.start_date + timedelta(days=i): Counter() for i in range(days * 2)}
+    sku = {product.id: (Counter(), Counter()) for product in products}
+    inventory, inbound = Counter(), Counter()
+    totals = Counter(), Counter()
+    orders = _ledger_rows(Order, tenant_id, scope, previous)
+    for business_date, product_id, *values in _order_amounts(session, orders):
+        if product_id not in sku:
+            raise DomainError("invalid_ledger_product", "订单引用了当前租户之外的商品", 409)
+        side = int(business_date >= scope.period.start_date)
+        amounts = dict(zip((*ORDER_FIELDS, "orders", "units"), values))
+        for target in (daily[business_date], totals[side], sku[product_id][side]):
+            target.update(amounts)
+    operations = _ledger_rows(DailyOperation, tenant_id, scope, previous).with_only_columns(
+        DailyOperation.store_id, DailyOperation.product_id, DailyOperation.date, DailyOperation.ad_spend,
+        DailyOperation.inventory, DailyOperation.inbound_inventory, DailyOperation.complete,
+    )
+    observed = set()
+    incomplete = 0
+    for store_id, product_id, business_date, spend, stock, incoming, complete in session.execute(operations):
+        if product_id not in sku:
+            raise DomainError("invalid_ledger_product", "经营记录引用了当前租户之外的商品", 409)
+        observed.add((store_id, product_id, business_date))
+        incomplete += not complete
+        side = int(business_date >= scope.period.start_date)
+        for target in (daily[business_date], totals[side], sku[product_id][side]):
+            target["ad_spend"] += spend
+        if business_date == scope.period.end_date:
+            inventory[product_id] += stock
+            inbound[product_id] += incoming
     expected = len(stores) * len(products) * days * 2
-    missing_examples = []
-    missing_count = 0
-    for business_date in daily:
-        for store in stores:
-            for product in products:
-                if (store.id, product.id, business_date) not in observed:
-                    missing_count += 1
-                    if len(missing_examples) < 10:
-                        missing_examples.append(f"{business_date}/{store.id}/{product.sku}")
-    incomplete = sum(not row.complete for row in operations)
+    missing_count = expected - len(observed)
+    missing_examples = list(islice((
+        f"{day}/{store_id}/{product.sku}"
+        for day in daily for store_id in stores for product in products
+        if (store_id, product.id, day) not in observed
+    ), min(10, missing_count)))
     issues = []
     if not stores or not products:
         issues.append("缺少店铺或 SKU 主数据")
@@ -107,26 +139,37 @@ def fetch_metrics(session, scope: MetricsInput, tenant_id: str = "demo") -> RawM
     if incomplete:
         issues.append(f"{incomplete} 条每日经营记录被标记为不完整")
     breakdown = []
-    for item in sku.values():
-        product = item["product"]
-        now, before = calculate_totals(item["current"]), calculate_totals(item["previous"])
+    for product in products:
+        old_amounts, new_amounts = sku[product.id]
+        now, before = calculate_totals(Totals(**new_amounts)), calculate_totals(Totals(**old_amounts))
         breakdown.append({
             "product_id": product.id, "sku": product.sku, "name": product.name,
             "current": now.model_dump(), "previous": before.model_dump(),
             "profit_delta": now.net_profit - before.net_profit,
             "ad_spend_delta": now.ad_spend - before.ad_spend,
-            "inventory": item["inventory"], "inbound_inventory": item["inbound_inventory"],
+            "inventory": inventory[product.id], "inbound_inventory": inbound[product.id],
         })
     return RawMetrics(
         period=scope.period, previous_period=previous, store_id=scope.store_id,
-        current=current, previous=prior,
-        trend=[{"date": str(day), **calculate_totals(value).model_dump()} for day, value in daily.items()],
+        current=Totals(**totals[1]), previous=Totals(**totals[0]),
+        trend=[{"date": str(day), **calculate_totals(Totals(**value)).model_dump()} for day, value in daily.items()],
         sku_breakdown=breakdown,
         data_quality=DataQuality(
             complete=not issues, expected_records=expected, observed_records=len(observed),
             missing_records=missing_count, incomplete_records=incomplete, missing_examples=missing_examples, issues=issues,
         ),
     )
+
+
+def _fingerprint_rows(session, model, tenant_id, scope, previous, fields):
+    query = _ledger_rows(model, tenant_id, scope, previous).with_only_columns(
+        model.id, model.store_id, model.product_id, model.date,
+        *(getattr(model, field) for field in fields),
+    ).order_by(model.id)
+    return [
+        {**row, "date": row["date"].isoformat()}
+        for row in session.execute(query).mappings()
+    ]
 
 
 def ledger_fingerprint(session, scope: MetricsInput, tenant_id: str = "demo") -> str:
@@ -136,66 +179,44 @@ def ledger_fingerprint(session, scope: MetricsInput, tenant_id: str = "demo") ->
     ``fetch_metrics``. A totals-only hash would miss compensating edits across
     SKUs, so the raw row values are included and sorted by primary key.
     """
-    days = (scope.period.end_date - scope.period.start_date).days + 1
-    previous = Period(
-        start_date=scope.period.start_date - timedelta(days=days),
-        end_date=scope.period.start_date - timedelta(days=1),
-    )
-    store_query = select(Store).where(Store.tenant_id == tenant_id)
-    if scope.store_id:
-        store_query = store_query.where(Store.id == scope.store_id)
-    stores = session.scalars(store_query).all()
-    if scope.store_id and not stores:
+    previous = scope.period.previous()
+    if scope.store_id and session.scalar(_scoped_stores(tenant_id, scope.store_id)) is None:
         raise DomainError("store_not_found", "店铺不存在", 404)
-    store_ids = [store.id for store in stores]
-    orders = session.scalars(select(Order).where(
-        Order.tenant_id == tenant_id,
-        Order.date.between(previous.start_date, scope.period.end_date),
-        Order.store_id.in_(store_ids),
-    ).order_by(Order.id)).all()
-    operations = session.scalars(select(DailyOperation).where(
-        DailyOperation.tenant_id == tenant_id,
-        DailyOperation.date.between(previous.start_date, scope.period.end_date),
-        DailyOperation.store_id.in_(store_ids),
-    ).order_by(DailyOperation.id)).all()
     payload = {
         "version": 1,
         "tenant_id": tenant_id,
         "scope": scope.model_dump(mode="json"),
         "previous_period": previous.model_dump(mode="json"),
-        "orders": [
-            {
-                "id": row.id,
-                "store_id": row.store_id,
-                "product_id": row.product_id,
-                "date": row.date.isoformat(),
-                "quantity": row.quantity,
-                "sales": row.sales,
-                "discounts": row.discounts,
-                "refunds": row.refunds,
-                "cogs": row.cogs,
-                "fulfillment": row.fulfillment,
-                "platform_fees": row.platform_fees,
-                "other_costs": row.other_costs,
-            }
-            for row in orders
-        ],
-        "operations": [
-            {
-                "id": row.id,
-                "store_id": row.store_id,
-                "product_id": row.product_id,
-                "date": row.date.isoformat(),
-                "ad_spend": row.ad_spend,
-                "inventory": row.inventory,
-                "inbound_inventory": row.inbound_inventory,
-                "complete": row.complete,
-            }
-            for row in operations
-        ],
+        "orders": _fingerprint_rows(session, Order, tenant_id, scope, previous, ("quantity", *ORDER_FIELDS)),
+        "operations": _fingerprint_rows(
+            session, DailyOperation, tenant_id, scope, previous,
+            ("ad_spend", "inventory", "inbound_inventory", "complete"),
+        ),
     }
     canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def aggregate_campaigns(records, *, engagement=False):
+    fields = ("ad_spend", "attributed_sales", "attributed_orders")
+    if engagement:
+        fields += ("clicks", "impressions")
+    campaigns = {}
+    for record in records:
+        payload = record.payload
+        campaign_id = payload.get("campaign_id") or "default"
+        key = record.store_id, campaign_id
+        campaign = campaigns.get(key)
+        if campaign is None:
+            campaign = campaigns[key] = {
+                "store_id": record.store_id, "campaign_id": campaign_id,
+                "campaign_name": payload.get("campaign_name") or campaign_id,
+                "evidence_id": f"{record.store_id}:campaign:{campaign_id}",
+                **dict.fromkeys(fields, 0),
+            }
+        for field in fields:
+            campaign[field] += int(payload.get(field) or 0)
+    return list(campaigns.values())
 
 
 def build_report(raw: RawMetrics) -> MetricsReport:

@@ -29,7 +29,7 @@
 利润率 = net_profit / net_sales × 100%。净销售额为 0 时利润率为 null。
 变化率 = (current - previous) / abs(previous) × 100%，previous = 0 时为 null；变化金额仍可用。利润率差使用百分点 pp。
 
-UTC 日期区间为闭区间。当前区间长度 N，上一周期紧邻、同为 N 天。默认当前为种子数据最后 30 天。查询支持 start_date、end_date（必须同时提供，最多 90 天）、store_id。所有维度和订单聚合共享同一范围。未选店铺表示所有店铺。
+UTC 日期区间为闭区间。当前区间长度 N，上一周期紧邻、同为 N 天。默认当前为种子数据最后 30 天。查询支持 start_date、end_date（必须同时提供，最多 90 天）、store_id。当前周期与上一周期都必须落在可表示的日历范围内，HTTP 无效范围返回 422。所有维度和订单聚合共享同一范围。未选店铺表示所有店铺。
 
 空集不等于正常经营零销售；每日经营记录覆盖全部店铺 × SKU × 日期才算完整，缺行或 incomplete 标记会产生具体缺失项。金额可聚合用于展示，但证据不完整时 Agent 必须停止并标记 insufficient_data，不创建可执行建议。订单外键、金额非负和唯一约束防止不合法源数据。
 
@@ -158,6 +158,10 @@ Provider 外层由 `CircuitBreakerProvider` 计量并保护：连续可重试错
 `POST /api/proposals/replenishment|budget|price` 在现有 `analyses` / `recommendations` 上创建 `pending_approval` 提案，幂等键绑定账本指纹与提案内容。补货只纳入风险为 CRITICAL/HIGH/MEDIUM 且补货量大于 0 的 SKU。预算提案仅在广告花费是最大负向贡献时生成 `adjust_ad_budget`，下调比例仍受 `SimulationAction.adjustment_pct` 1–30 约束。调价提案用订单合计计算成交毛利率，低于 28% 时 `action.margin_ok=false`。`decide(approve)` 与 `execute_once` 在抢占状态前拒绝该标志，错误码 `margin_redline`；驳回仍允许。所有新动作 `simulation=true`，模拟结果 `external_calls=0`。
 
 `GET /api/workspace/demo-csv/orders|inventory` 按当前租户主数据和账本最后业务日生成可重复导入的 CSV。`ads` 返回 409 `demo_ads_conflicts_with_ledger`，因为已有非导入产生的每日广告行时，活动花费不能再叠加。`GET /api/workspace/access` 返回服务端角色矩阵；未实现角色 `implemented=false` 且权限全为 false。响应不含密钥。`POST /api/evals/offline` 当场重算利润桥、分店加总和毛利公式并写入 `eval.completed` 审计；`llm_calls` 恒为 0。没有评测记录时列表为空。
+
+补货提案的 `body.proposal.as_of` 是库存复核日期，`lines[].evidence_id` 指向原库存快照。审批与首次模拟执行按原租户、店铺范围和复核日期重算补货明细。明细或引用证据变化时分别返回 409 `recommendation_stale` 或 `approval_stale`，并保持原状态。已成功模拟的请求仍支持幂等重放。
+
+批准时一并核对分析中已保存的 SKU 明细。跨 SKU 对抵后，即使全店合计和利润桥未变化，SKU 明细变化仍返回 409 `recommendation_stale`。没有保存 SKU 明细的历史建议仍按原证据流程复核。单次补货提案超过 500 条明细时返回 422 `replenishment_scope_too_large`。调价提案的历史平均单价四舍五入为 0 美分时，`proposal.basis.current_margin_pct` 为 null，拟售价毛利仍按正整数美分计算。
 
 ## 验收
 
