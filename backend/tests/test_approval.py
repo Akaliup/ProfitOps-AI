@@ -3,7 +3,7 @@ from threading import Barrier
 
 from sqlalchemy import func, select
 
-from app.models import AuditLog, Execution, Order, Recommendation
+from app.models import AuditLog, DailyOperation, Execution, Order, Recommendation
 
 
 def test_auth_and_unapproved_execution(client, analyst, approver, recommendation):
@@ -94,6 +94,29 @@ def test_approval_rejects_evidence_changed_after_analysis(client, approver, anal
     assert client.get(path, headers=analyst).json()["status"] == "pending_approval"
     logs = client.get(f"/api/audit-logs?object_id={recommendation}", headers=analyst).json()["items"]
     assert any(row["action"] == "recommendation.stale" for row in logs)
+
+
+def test_approval_rejects_compensating_sku_edits(client, approver, analyst, recommendation):
+    path = f"/api/recommendations/{recommendation}"
+    before = client.get("/api/metrics", headers=analyst).json()
+    with client.app.state.factory.begin() as session:
+        latest = session.scalar(select(func.max(DailyOperation.date)).where(DailyOperation.tenant_id == "demo"))
+        rows = session.scalars(select(DailyOperation).where(
+            DailyOperation.tenant_id == "demo", DailyOperation.date == latest,
+            DailyOperation.store_id == "us-store", DailyOperation.ad_spend > 100,
+        ).order_by(DailyOperation.product_id).limit(2)).all()
+        assert len(rows) == 2
+        rows[0].ad_spend -= 100
+        rows[1].ad_spend += 100
+
+    after = client.get("/api/metrics", headers=analyst).json()
+    for key in ("current", "previous", "trend", "drivers", "decomposition"):
+        assert after[key] == before[key]
+    assert after["sku_breakdown"] != before["sku_breakdown"]
+    response = client.post(f"{path}/approve", json={"reason": "复核商品证据"}, headers=approver)
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["code"] == "recommendation_stale"
+    assert client.get(path, headers=analyst).json()["status"] == "pending_approval"
 
 
 def test_execution_requires_approval_snapshot(client, approver, recommendation):

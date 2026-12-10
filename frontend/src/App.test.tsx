@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
 import { analysis, demo, knowledgeDocument, knowledgeSearch, llmNativeFailure, llmNativeSuccess, llmSuccess, metrics, recommendation } from './test/fixtures'
-import type { Analysis, OpsSummary, Recommendation } from './types'
+import type { Analysis, OpsSummary, Recommendation, WorkspaceOverview } from './types'
 
 vi.mock('./components/TrendChart', () => ({ TrendChart: () => <div>经营趋势图</div> }))
 let rows: Recommendation[]
@@ -12,6 +12,7 @@ let executeCount: number
 let lastActor: string
 let apiFailure: boolean
 let empty: boolean
+let overview: WorkspaceOverview | null
 let documents = [structuredClone(knowledgeDocument)]
 let noKnowledgeAnswer: boolean
 let opsDelays: Record<number, number> = {}
@@ -53,13 +54,14 @@ const opsSummary: OpsSummary = {
 }
 
 beforeEach(() => {
-  rows = []; history = []; executeCount = 0; lastActor = ''; apiFailure = false; empty = false
+  rows = []; history = []; executeCount = 0; lastActor = ''; apiFailure = false; empty = false; overview = null
   documents = [structuredClone(knowledgeDocument)]; noKnowledgeAnswer = false; opsDelays = {}
   vi.stubGlobal('fetch', vi.fn(async (path: string, options?: RequestInit) => {
     const headers = new Headers(options?.headers)
     const actor = headers.get('Authorization') ?? ''
     const respond = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } })
     if (path === '/api/demo') return respond(empty ? { ...demo, data_range: null } : demo)
+    if (path.startsWith('/api/workspace/overview')) return overview ? respond(overview) : respond({}, 404)
     if (path.startsWith('/api/dashboard/summary')) return apiFailure ? respond({ error: { code: 'source_failed', message: '测试数据源故障' }, request_id: 'visible-request-id' }, 503) : respond(metrics)
     if (path === '/api/analyses' && options?.method === 'POST') {
       rows = [structuredClone(recommendation)]; history = [structuredClone(analysis)]
@@ -127,6 +129,19 @@ beforeEach(() => {
 })
 
 describe('ProfitOps workspace', () => {
+  it('uses the overview response for both summary and store contributions', async () => {
+    overview = {
+      summary: metrics, stores: [], stores_reconciled: true, currency: 'USD', source: 'ledger', note: '',
+      inventory: { as_of: null, missing: true, low: 0, watch: 0, healthy: 0, over: 0, names: [], note: '' },
+      campaigns: { count: 0, weak: 0, spend: 0, attributed_sales: 0, roas: null, threshold: 2.5, note: '' },
+      anomalies: [],
+    }
+    render(<App />)
+    expect(await screen.findByText('分店贡献')).toBeVisible()
+    expect(screen.getByText('销售在增长，利润却没有跟上。')).toBeVisible()
+    expect(vi.mocked(fetch).mock.calls.some(([path]) => String(path).startsWith('/api/dashboard/summary'))).toBe(false)
+  })
+
   it('renders real API metrics and updates scope', async () => {
     render(<App />)
     expect(await screen.findByText('销售在增长，利润却没有跟上。')).toBeVisible()

@@ -52,6 +52,31 @@ def test_source_roundtrip_replay_and_weekly(client, approver):
     assert client.get('/api/weekly-reports', headers=approver).json()['items'][0]['id'] == result['id']
 
 
+def test_ad_import_preserves_completeness_across_campaigns_and_batches(client, approver):
+    fields = ADS + ',complete'
+    scope = ['us-store', '2020-01-12', 'TRAVEL-BAG-01']
+    for campaigns, expected in [
+        ([['a', '1.00', 'true'], ['b', '2.00', 'true']], (300, True)),
+        ([['c', '3.00', 'false'], ['d', '4.00', 'true']], (1000, False)),
+        ([['e', '5.00', 'true']], (1500, False)),
+    ]:
+        result = upload(client, approver, 'ads', fields, [scope + row for row in campaigns])
+        assert result.status_code == 200, result.text
+        assert result.json()['accepted_rows'] == len(campaigns)
+        with client.app.state.factory() as session:
+            operation = session.execute(select(DailyOperation).where(
+                DailyOperation.tenant_id == 'demo', DailyOperation.store_id == scope[0],
+                DailyOperation.date == date.fromisoformat(scope[1]),
+            )).scalar_one()
+            assert (operation.ad_spend, operation.complete) == expected
+
+
+def test_malformed_source_csv_header_returns_422(client, approver):
+    response = client.post('/api/data/ads/preview', headers=approver, content='"unclosed')
+    assert response.status_code == 422, response.text
+    assert response.json()['error']['code'] == 'invalid_csv'
+
+
 def test_documented_csv_examples_generate_two_store_report(client, approver):
     examples = Path(__file__).resolve().parents[2] / 'docs' / 'examples' / 'intelligence'
     for kind in ('orders', 'ads', 'inventory'):

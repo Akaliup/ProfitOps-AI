@@ -1,7 +1,7 @@
 import hashlib
 import json
 from dataclasses import dataclass
-from math import ceil
+from datetime import date
 from typing import Literal
 
 from pydantic import Field, ValidationError
@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from .audit import record
 from .errors import DomainError, LeaseLost
+from .inventory import replenishment_lines
 from .metrics import (
     analyze_drivers, build_report, fetch_metrics, ledger_fingerprint, verify_evidence,
 )
@@ -22,6 +23,7 @@ from .security import Actor, require_role, scoped_idempotency_key
 
 
 APPROVAL_SNAPSHOT_VERSION = 1
+MAX_REPLENISHMENT_LINES = 500
 
 
 class SimulationAction(StrictModel):
@@ -34,7 +36,7 @@ class SimulationAction(StrictModel):
     proposed_daily_budget: int = Field(default=0, ge=0)
     source_period: dict
     replenish_quantity: int = Field(default=0, ge=0)
-    line_count: int = Field(default=1, ge=1, le=500)
+    line_count: int = Field(default=1, ge=1, le=MAX_REPLENISHMENT_LINES)
     proposed_price_cents: int = Field(default=0, ge=0)
     margin_ok: bool = True
     margin_pct: float | None = None
@@ -73,7 +75,28 @@ def _snapshot_scope(value) -> MetricsInput:
         ) from exc
 
 
-def _approval_snapshot(session: Session, recommendation: Recommendation, tenant_id: str) -> dict:
+def _verify_replenishment(session, recommendation, scope, tenant_id, *, executing=False):
+    if recommendation.action.get("type") != "simulate_replenishment":
+        return
+    proposal = recommendation.body.get("proposal") or {}
+    stored = proposal.get("lines")
+    try:
+        as_of = date.fromisoformat(proposal.get("as_of", ""))
+    except (TypeError, ValueError):
+        as_of = None
+    if as_of and isinstance(stored, list) and stored:
+        current = replenishment_lines(session, tenant_id, as_of, scope.store_id)
+        if sorted(map(_canonical_hash, stored)) == sorted(map(_canonical_hash, current)):
+            return
+    raise DomainError(
+        "approval_stale" if executing else "recommendation_stale",
+        "补货提案依据已变化或缺失，请重新生成并审批", 409,
+        audit_action="execution.stale" if executing else "recommendation.stale",
+    )
+
+
+def _approval_snapshot(session: Session, recommendation: Recommendation, analysis: Analysis) -> dict:
+    tenant_id = analysis.tenant_id
     body = recommendation.body if isinstance(recommendation.body, dict) else {}
     if "period" not in body:
         raise DomainError(
@@ -95,19 +118,22 @@ def _approval_snapshot(session: Session, recommendation: Recommendation, tenant_
     current_findings = analyze_drivers(report)
     stored_evidence = body.get("evidence")
     stored_primary = body.get("primary_driver")
+    stored_metrics = (analysis.result or {}).get("metrics") or {}
+    stored_skus = stored_metrics.get("sku_breakdown")
     if not report.data_quality.complete:
         raise DomainError(
             "recommendation_stale", "审批时账本数据已不完整，请补齐后重新分析", 409,
             {"data_quality": report.data_quality.model_dump(mode="json")},
             audit_action="recommendation.stale",
         )
-    if stored_evidence is not None and (
+    evidence_changed = stored_evidence is not None and (
         stored_evidence != current_findings.evidence
         or stored_primary != (
             current_findings.primary_driver.model_dump()
             if current_findings.primary_driver is not None else None
         )
-    ):
+    )
+    if evidence_changed or (stored_skus is not None and stored_skus != report.sku_breakdown):
         raise DomainError(
             "recommendation_stale", "分析后账本已变化，请重新分析后再审批", 409,
             {
@@ -117,6 +143,7 @@ def _approval_snapshot(session: Session, recommendation: Recommendation, tenant_
             },
             audit_action="recommendation.stale",
         )
+    _verify_replenishment(session, recommendation, scope, tenant_id)
     return {
         "version": APPROVAL_SNAPSHOT_VERSION,
         "snapshot_type": "ledger_and_action",
@@ -141,8 +168,8 @@ def plan_action(report: MetricsReport, findings: DriverReport) -> ActionPlan:
     if not candidates:
         raise DomainError("no_sku_data", "缺少 SKU 明细，无法规划动作", 409)
     target = max(candidates, key=lambda row: row["ad_spend_delta"]) if primary.metric == "ad_spend" else min(candidates, key=lambda row: row["profit_delta"])
-    days = (report.period.end_date - report.period.start_date).days + 1
-    daily_budget = ceil(target["current"]["ad_spend"] / days)
+    days = report.period.days
+    daily_budget = (target["current"]["ad_spend"] + days - 1) // days
     is_budget = primary.metric == "ad_spend"
     proposed = daily_budget * 85 // 100 if is_budget else daily_budget
     potential = (daily_budget - proposed) * days if is_budget else 0
@@ -296,11 +323,16 @@ def decide(session: Session, recommendation_id: str, decision: str, reason: str,
         raise DomainError("recommendation_not_found", "建议不存在", 404)
     if recommendation.status != "pending_approval":
         raise DomainError("invalid_transition", "只有待审批建议可以批准或拒绝", 409)
+    analysis = session.scalar(select(Analysis).where(
+        Analysis.id == recommendation.analysis_id, Analysis.tenant_id == actor.tenant_id,
+    ))
+    if analysis is None:
+        raise DomainError("analysis_not_found", "分析不存在", 404)
     if decision == "approve":
         assert_margin_allows(recommendation.action, stage="approve")
         assert_simulation_only(recommendation.action)
     body = recommendation.body if isinstance(recommendation.body, dict) else {}
-    snapshot = _approval_snapshot(session, recommendation, actor.tenant_id) if status == "approved" else None
+    snapshot = _approval_snapshot(session, recommendation, analysis) if status == "approved" else None
     if snapshot is not None:
         body = {**body, "approval": snapshot}
     changed = session.execute(update(Recommendation).where(
@@ -316,11 +348,6 @@ def decide(session: Session, recommendation_id: str, decision: str, reason: str,
         raise DomainError("invalid_transition", "只有待审批建议可以批准或拒绝", 409)
     recommendation = session.get(Recommendation, recommendation_id)
     session.refresh(recommendation)
-    analysis = session.scalar(select(Analysis).where(
-        Analysis.id == recommendation.analysis_id, Analysis.tenant_id == actor.tenant_id,
-    ))
-    if analysis is None:
-        raise DomainError("analysis_not_found", "分析不存在", 404)
     analysis.status = "approved" if status == "approved" else "rejected"
     details = {"reason": reason, "status": status}
     if snapshot is not None:
@@ -443,6 +470,7 @@ def execute_once(session: Session, recommendation_id: str, key: str, actor: Acto
             },
             audit_action="execution.stale",
         )
+    _verify_replenishment(session, recommendation, scope, actor.tenant_id, executing=True)
     execution = Execution(
         id=new_id(), tenant_id=actor.tenant_id, recommendation_id=recommendation_id, idempotency_key=key,
         status="executing", actor=actor.id, request_id=request_id, simulation=True,

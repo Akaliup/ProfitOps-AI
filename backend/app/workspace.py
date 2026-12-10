@@ -12,10 +12,10 @@ from sqlalchemy.orm import Session
 from .audit import record
 from .errors import DomainError
 from .inventory import InventoryPolicy, inventory_report
-from .metrics import analyze_drivers, build_report, fetch_metrics, resolve_scope
+from .metrics import aggregate_campaigns, analyze_drivers, build_report, fetch_metrics, resolve_query_scope
 from .models import AuditLog, DailyOperation, ImportBatch, SourceRecord, Store
 from .proposals import MARGIN_FLOOR, deal_margin_pct
-from .schemas import AnalysisRequest, MetricsInput
+from .schemas import MetricsInput, Period
 from .security import Actor, require_role
 from .views import iso_utc
 
@@ -23,15 +23,7 @@ from .views import iso_utc
 ROAS_SCALE = Decimal("2.5")
 
 
-def _scope(session, tenant_id, start, end, store_id) -> MetricsInput:
-    try:
-        request = AnalysisRequest(start_date=start, end_date=end, store_id=store_id)
-    except ValueError as exc:
-        raise DomainError("invalid_period", str(exc), 422) from exc
-    return resolve_scope(session, request, tenant_id)
-
-
-def _campaigns(session, tenant_id, period: MetricsInput["period"].__class__ | object, store_id: str | None):
+def _campaigns(session, tenant_id, period: Period, store_id: str | None):
     query = select(SourceRecord).where(
         SourceRecord.tenant_id == tenant_id,
         SourceRecord.kind == "ads",
@@ -39,26 +31,12 @@ def _campaigns(session, tenant_id, period: MetricsInput["period"].__class__ | ob
     )
     if store_id:
         query = query.where(SourceRecord.store_id == store_id)
-    grouped: dict[tuple, dict] = {}
-    for record in session.scalars(query):
-        cid = record.payload.get("campaign_id") or "default"
-        key = (record.store_id, cid)
-        row = grouped.setdefault(key, {
-            "store_id": record.store_id, "campaign_id": cid,
-            "campaign_name": record.payload.get("campaign_name") or cid,
-            "ad_spend": 0, "attributed_sales": 0, "attributed_orders": 0,
-            "evidence_id": f"{record.store_id}:campaign:{cid}",
-        })
-        row["ad_spend"] += int(record.payload.get("ad_spend") or 0)
-        row["attributed_sales"] += int(record.payload.get("attributed_sales") or 0)
-        row["attributed_orders"] += int(record.payload.get("attributed_orders") or 0)
-    items = []
-    for row in grouped.values():
+    items = aggregate_campaigns(session.scalars(query))
+    for row in items:
         spend = row["ad_spend"]
         roas = (Decimal(row["attributed_sales"]) / Decimal(spend)) if spend else None
         row["roas"] = float(roas.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)) if roas is not None else None
         row["below_threshold"] = bool(roas is not None and roas < ROAS_SCALE)
-        items.append(row)
     items.sort(key=lambda item: (-item["ad_spend"], item["campaign_id"]))
     return items
 
@@ -92,16 +70,16 @@ def _inventory_counts(session, tenant_id, as_of: date, store_id: str | None) -> 
 
 
 def build_overview(session: Session, tenant_id: str, start, end, store_id: str | None) -> dict:
-    scope = _scope(session, tenant_id, start, end, store_id)
+    scope = resolve_query_scope(session, tenant_id, start, end, store_id)
     report = build_report(fetch_metrics(session, scope, tenant_id))
     findings = analyze_drivers(report)
-    stores = session.scalars(select(Store).where(Store.tenant_id == tenant_id).order_by(Store.name)).all()
+    stores = select(Store).where(Store.tenant_id == tenant_id).order_by(Store.name)
     if store_id:
-        stores = [store for store in stores if store.id == store_id]
+        stores = stores.where(Store.id == store_id)
     contributions = []
     sales_sum = profit_sum = 0
-    for store in stores:
-        child = build_report(fetch_metrics(session, MetricsInput(period=scope.period, store_id=store.id), tenant_id))
+    for store in session.scalars(stores):
+        child = report if store_id else build_report(fetch_metrics(session, MetricsInput(period=scope.period, store_id=store.id), tenant_id))
         sales_sum += child.current.sales
         profit_sum += child.current.net_profit
         contributions.append({
@@ -167,16 +145,9 @@ def build_overview(session: Session, tenant_id: str, start, end, store_id: str |
 
 
 def list_campaigns(session, tenant_id, start, end, store_id):
-    scope = _scope(session, tenant_id, start, end, store_id)
+    scope = resolve_query_scope(session, tenant_id, start, end, store_id)
     current = _campaigns(session, tenant_id, scope.period, store_id)
-    from datetime import timedelta
-    days = (scope.period.end_date - scope.period.start_date).days + 1
-    prev_period_end = scope.period.start_date - timedelta(days=1)
-    prev_period_start = scope.period.start_date - timedelta(days=days)
-    class _P:
-        start_date = prev_period_start
-        end_date = prev_period_end
-    previous = _campaigns(session, tenant_id, _P, store_id)
+    previous = _campaigns(session, tenant_id, scope.period.previous(), store_id)
     prev_map = {(row["store_id"], row["campaign_id"]): row for row in previous}
     for row in current:
         prior = prev_map.get((row["store_id"], row["campaign_id"]))
@@ -268,17 +239,17 @@ def demo_csv(session: Session, tenant_id: str, kind: str) -> tuple[str, str]:
 def run_offline_eval(session: Session, actor: Actor, request_id: str) -> dict:
     """Recompute a few ledger invariants and persist the outcome. No model calls."""
     require_role(actor, "analyst", "approver")
-    scope = _scope(session, actor.tenant_id, None, None, None)
-    report = build_report(fetch_metrics(session, scope, actor.tenant_id))
+    scope = resolve_query_scope(session, actor.tenant_id, None, None, None)
     overview = build_overview(session, actor.tenant_id, scope.period.start_date, scope.period.end_date, None)
+    bridge_verified = overview["summary"]["bridge_verified"]
     margin = deal_margin_pct(259900, Decimal(198000), Decimal(15594), Decimal(6200))
     margin_shown = float(margin.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
     cases = [
         {
             "id": "bridge",
             "scene": "利润桥加总",
-            "ok": bool(report.bridge_verified),
-            "detail": "贡献项合计与净利润变化一致" if report.bridge_verified else "贡献核对失败",
+            "ok": bridge_verified,
+            "detail": "贡献项合计与净利润变化一致" if bridge_verified else "贡献核对失败",
         },
         {
             "id": "store_sum",

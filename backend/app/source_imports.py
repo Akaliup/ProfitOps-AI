@@ -5,15 +5,14 @@ import io
 import json
 import re
 from datetime import date
-from decimal import Decimal
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from .audit import record
 from .errors import DomainError
-from .models import DailyOperation, ImportBatch, Order, Product, SourceRecord, Store, new_id
-from .imports import MAX_BYTES, MAX_ROWS, ORDER_COLUMNS, ORDER_MONEY_COLUMNS, ParsedBatch, _money, summary_of
+from .models import DailyOperation, ImportBatch, Order, Product, SourceRecord, Store, new_id, utcnow
+from .imports import MAX_BYTES, MAX_ROWS, ORDER_MONEY_COLUMNS, ParsedBatch, _money, summary_of
 from .schemas import ImportIssue
 
 COLUMNS = {
@@ -45,13 +44,17 @@ def mapped_csv(text, mapping):
 
 
 def ingest(session, kind, text, filename, actor, request_id=None):
-    if kind not in (*COLUMNS, "orders"):
+    if kind not in COLUMNS:
         raise DomainError("import_kind_invalid", "不支持的数据类型", 404)
-    if len(text.encode()) > MAX_BYTES:
+    encoded = text.encode()
+    if len(encoded) > MAX_BYTES:
         raise DomainError("import_file_too_large", "文件不能超过 5 MB", 413)
-    batch = ParsedBatch(kind, filename, hashlib.sha256(text.encode()).hexdigest())
+    batch = ParsedBatch(kind, filename, hashlib.sha256(encoded).hexdigest())
     reader = csv.DictReader(io.StringIO(text.lstrip('\ufeff')), strict=True)
-    header = reader.fieldnames or []
+    try:
+        header = reader.fieldnames or []
+    except csv.Error:
+        raise DomainError('invalid_csv', 'CSV 引号格式无效', 422) from None
     if len(set(header)) != len(header):
         raise DomainError("import_header_duplicate", "重复列名", 422)
     required = {"store_id", "sku"} | ({"order_id", "quantity", "cogs"} if kind == "orders" else {"date", "campaign_id", "ad_spend"} if kind == "ads" else {"snapshot_date", "on_hand", "lead_time_days", "safety_stock_days", "moq", "case_pack"})
@@ -65,6 +68,8 @@ def ingest(session, kind, text, filename, actor, request_id=None):
     stores = {s.id: s for s in session.scalars(select(Store).where(Store.tenant_id == actor.tenant_id).with_for_update())}
     products = {p.sku: p for p in session.scalars(select(Product).where(Product.tenant_id == actor.tenant_id))}
     seen = set()
+    operations = {}
+    today = utcnow().date()
     preview_rows = []
     try:
         for number, raw in enumerate(reader, 2):
@@ -82,10 +87,8 @@ def ingest(session, kind, text, filename, actor, request_id=None):
                 if row.get('currency', 'USD') != 'USD' or stores[row['store_id']].currency != 'USD':
                     raise ValueError("仅支持 USD")
                 day = date.fromisoformat(row['snapshot_date' if kind == 'inventory' else 'date'])
-                from .models import utcnow
-                if not date(2000, 1, 1) <= day <= utcnow().date():
+                if not date(2000, 1, 1) <= day <= today:
                     raise ValueError("业务日期超出范围")
-                payload = {}
                 def integer(name, default=0, minimum=0):
                     value = row.get(name) or str(default)
                     if not re.fullmatch(r'\d{1,7}', value) or not minimum <= int(value) <= 1000000:
@@ -142,7 +145,14 @@ def ingest(session, kind, text, filename, actor, request_id=None):
                         batch.skipped_rows += 1
                         continue
                 if kind == 'ads':
-                    operation = session.scalar(select(DailyOperation).where(DailyOperation.tenant_id == actor.tenant_id, DailyOperation.store_id == row['store_id'], DailyOperation.product_id == product_id, DailyOperation.date == day))
+                    scope = row['store_id'], product_id, day
+                    if scope not in operations:
+                        operations[scope] = session.scalar(select(DailyOperation).where(
+                            DailyOperation.tenant_id == actor.tenant_id,
+                            DailyOperation.store_id == scope[0], DailyOperation.product_id == scope[1],
+                            DailyOperation.date == scope[2],
+                        ))
+                    operation = operations[scope]
                     if operation and not operation.id.startswith('feed-'):
                         raise ValueError("已有每日经营广告账本 不能与活动明细重复入账")
                 batch.accepted.append(dict(key=key, payload=payload, store_id=row['store_id'], product_id=product_id, date=day, row=number))
@@ -174,6 +184,7 @@ def ingest(session, kind, text, filename, actor, request_id=None):
     session.add(saved)
     session.flush()
     if not batch.rejected_rows:
+        updated_scopes = set()
         try:
             for item in batch.accepted:
                 payload = item['payload']
@@ -181,14 +192,23 @@ def ingest(session, kind, text, filename, actor, request_id=None):
                 if kind == 'orders':
                     session.add(Order(id='feed-' + item['key'], tenant_id=actor.tenant_id, store_id=item['store_id'], product_id=item['product_id'], date=item['date'], **{k: v for k, v in payload.items() if k != 'order_id'}))
                 elif kind == 'ads':
-                    operation = session.scalar(select(DailyOperation).where(DailyOperation.tenant_id == actor.tenant_id, DailyOperation.store_id == item['store_id'], DailyOperation.product_id == item['product_id'], DailyOperation.date == item['date']))
+                    scope = item['store_id'], item['product_id'], item['date']
+                    operation = operations[scope]
                     if operation is None:
                         operation = DailyOperation(id='feed-' + new_id(), tenant_id=actor.tenant_id, store_id=item['store_id'], product_id=item['product_id'], date=item['date'], ad_spend=0, inventory=0, inbound_inventory=0, complete=False)
                         session.add(operation)
+                        operations[scope] = operation
+                    if scope not in updated_scopes:
+                        prior_payloads = session.scalars(select(SourceRecord.payload).where(
+                            SourceRecord.tenant_id == actor.tenant_id, SourceRecord.kind == 'ads',
+                            SourceRecord.store_id == scope[0], SourceRecord.product_id == scope[1],
+                            SourceRecord.date == scope[2], SourceRecord.batch_id != saved.id,
+                        ).execution_options(autoflush=False))
+                        operation.complete = all(row.get('complete', False) for row in prior_payloads)
+                        updated_scopes.add(scope)
                     operation.ad_spend += payload['ad_spend']
-                    prior_sources = session.scalars(select(SourceRecord).where(SourceRecord.tenant_id == actor.tenant_id, SourceRecord.kind == 'ads', SourceRecord.store_id == item['store_id'], SourceRecord.product_id == item['product_id'], SourceRecord.date == item['date'])).all()
-                    operation.complete = payload['complete'] and all(r.payload.get('complete', False) for r in prior_sources)
-                session.flush()
+                    operation.complete = operation.complete and payload['complete']
+            session.flush()
         except IntegrityError as exc:
             raise DomainError('import_conflict', '并发导入冲突 请重新预览', 409) from exc
     if not batch.rejected_rows:

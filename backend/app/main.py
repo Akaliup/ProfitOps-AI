@@ -27,7 +27,7 @@ from .knowledge import (
     reindex_document, search_knowledge, seed_knowledge,
 )
 from .llm import build_llm_provider
-from .metrics import build_report, fetch_metrics, resolve_scope
+from .metrics import build_report, fetch_metrics, resolve_query_scope, resolve_scope
 from .models import (
     Analysis, AuditLog, DailyOperation, Execution, KnowledgeDocument,
     Recommendation, Store, User, new_id, utcnow,
@@ -88,12 +88,14 @@ async def read_import_upload(request: Request) -> tuple[str, str]:
         header = request.headers.get("X-Filename")
         filename = unquote(header) if header else "upload.csv"
     filename = filename.replace("\r", " ").replace("\n", " ").strip()[:200] or "upload.csv"
-    body = await request.body()
-    if len(body) > IMPORT_MAX_BYTES:
-        raise DomainError(
-            "import_file_too_large",
-            f"文件不能超过 {IMPORT_MAX_BYTES // 1024 // 1024} MB", 413,
-        )
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > IMPORT_MAX_BYTES:
+            raise DomainError(
+                "import_file_too_large",
+                f"文件不能超过 {IMPORT_MAX_BYTES // 1024 // 1024} MB", 413,
+            )
+        body.extend(chunk)
     if not body:
         raise DomainError("import_empty", "CSV 文件为空", 422)
     try:
@@ -355,19 +357,12 @@ def create_app(settings: Settings | None = None, *, inline_jobs: bool | None = N
         )
         return {**outcome, "knowledge": knowledge}
 
-    def metrics_request(start_date: date | None, end_date: date | None, store_id: str | None, tenant_id: str):
-        try:
-            body = AnalysisRequest(start_date=start_date, end_date=end_date, store_id=store_id)
-        except ValueError as exc:
-            raise DomainError("invalid_period", str(exc), 422) from exc
-        with factory() as session:
-            scope = resolve_scope(session, body, tenant_id)
-            return build_report(fetch_metrics(session, scope, tenant_id)).model_dump(mode="json")
-
     @app.get("/api/dashboard/summary", tags=["metrics"])
     @app.get("/api/metrics", tags=["metrics"])
     def metrics(start_date: date | None = None, end_date: date | None = None, store_id: str | None = None, actor: Actor = Depends(identity)):
-        return metrics_request(start_date, end_date, store_id, actor.tenant_id)
+        with factory() as session:
+            scope = resolve_query_scope(session, actor.tenant_id, start_date, end_date, store_id)
+            return build_report(fetch_metrics(session, scope, actor.tenant_id)).model_dump(mode="json")
 
     @app.get("/api/tools", tags=["agent"])
     def tools(actor: Actor = Depends(identity)):

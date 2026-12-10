@@ -145,14 +145,13 @@ export default function App() {
     const sequence = ++loadSequence.current
     setLoading(true)
     try {
-      const [summary, history, items, logs, knowledgeDocs] = await Promise.all([
-        demo.data_range ? api.summary(identity.token, demo, scope) : Promise.resolve(null),
+      const [board, history, items, logs, knowledgeDocs] = await Promise.all([
+        demo.data_range ? api.workspace(identity.token, demo, scope).catch(() => null) : null,
         api.analyses(identity.token), api.recommendations(identity.token), api.audits(identity.token, auditFilter),
         api.knowledgeDocuments(identity.token),
       ])
       if (sequence !== loadSequence.current) return
-      let board: WorkspaceOverview | null = null
-      try { if (demo.data_range) board = await api.workspace(identity.token, demo, scope) } catch { board = null }
+      const summary = board?.summary ?? (demo.data_range ? await api.summary(identity.token, demo, scope) : null)
       if (sequence !== loadSequence.current) return
       setWorkspace(board)
       setMetrics(summary); setAnalyses(history.items); setRecommendations(items.items); setAudits(logs.items)

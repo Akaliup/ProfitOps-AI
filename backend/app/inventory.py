@@ -1,4 +1,5 @@
 """Deterministic inventory policy; Decimal throughout and no external effects."""
+from collections import defaultdict
 from datetime import date, timedelta
 from decimal import Decimal, ROUND_CEILING
 
@@ -43,23 +44,61 @@ def calculate_inventory(payload, units, days, observed_days, as_of, snapshot_dat
 
 def inventory_report(session, tenant_id, as_of, store_id=None, policy=None):
     policy = policy or InventoryPolicy()
-    stores = session.scalars(select(Store).where(Store.tenant_id == tenant_id)).all()
-    if store_id and store_id not in {s.id for s in stores}:
+    if as_of.toordinal() < policy.lookback_days:
+        raise DomainError("invalid_period", "库存回看周期超出支持的日期范围", 422)
+    start = as_of - timedelta(days=policy.lookback_days - 1)
+    if store_id and session.scalar(select(Store.id).where(Store.tenant_id == tenant_id, Store.id == store_id)) is None:
         raise DomainError('store_not_found', '店铺不存在', 404)
-    products = {p.id: p.sku for p in session.scalars(select(Product).where(Product.tenant_id == tenant_id))}
-    query = select(SourceRecord).where(SourceRecord.tenant_id == tenant_id, SourceRecord.kind == 'inventory', SourceRecord.date <= as_of)
+    query = select(SourceRecord, Product.sku).join(Product, Product.id == SourceRecord.product_id).where(
+        SourceRecord.tenant_id == tenant_id, Product.tenant_id == tenant_id,
+        SourceRecord.kind == 'inventory', SourceRecord.date <= as_of,
+    )
     if store_id:
         query = query.where(SourceRecord.store_id == store_id)
     snapshots = {}
-    for row in session.scalars(query.order_by(SourceRecord.date.desc())):
-        snapshots.setdefault((row.store_id, row.product_id), row)
-    start = as_of - timedelta(days=policy.lookback_days - 1)
-    orders = session.scalars(select(Order).where(Order.tenant_id == tenant_id, Order.date.between(start, as_of))).all()
+    for row, sku in session.execute(query.order_by(SourceRecord.date.desc())):
+        snapshots.setdefault((row.store_id, row.product_id), (row, sku))
     items = []
-    for (store, product), snapshot in snapshots.items():
-        matching = [o for o in orders if o.store_id == store and o.product_id == product]
-        # Without a feed coverage manifest, only dates with orders are confirmed.
-        observed = len({o.date for o in matching})
-        result = calculate_inventory(snapshot.payload, sum(o.quantity for o in matching), policy.lookback_days, observed, as_of, snapshot.date, policy)
-        items.append(dict(result, store_id=store, sku=products[product], product_id=product, snapshot_date=str(snapshot.date), evidence_id='inventory-' + snapshot.id, source_id=snapshot.id, import_batch_id=snapshot.batch_id, order_ids=[o.id for o in matching]))
+    if snapshots:
+        orders = select(Order.store_id, Order.product_id, Order.id, Order.date, Order.quantity).where(
+            Order.tenant_id == tenant_id, Order.date.between(start, as_of),
+        )
+        if store_id:
+            orders = orders.where(Order.store_id == store_id)
+        demand = defaultdict(list)
+        for store, product, order_id, day, quantity in session.execute(orders):
+            key = store, product
+            if key in snapshots:
+                demand[key].append((order_id, day, quantity))
+        for (store, product), (snapshot, sku) in snapshots.items():
+            matching = demand.get((store, product), ())
+            # Without a feed coverage manifest, only dates with orders are confirmed.
+            observed = len({day for _, day, _ in matching})
+            units = sum(quantity for _, _, quantity in matching)
+            result = calculate_inventory(snapshot.payload, units, policy.lookback_days, observed, as_of, snapshot.date, policy)
+            items.append(dict(result, store_id=store, sku=sku, product_id=product, snapshot_date=str(snapshot.date), evidence_id='inventory-' + snapshot.id, source_id=snapshot.id, import_batch_id=snapshot.batch_id, order_ids=[order_id for order_id, _, _ in matching]))
     return {'as_of': str(as_of), 'period': {'start_date': str(start), 'end_date': str(as_of)}, 'policy': policy.model_dump(), 'items': items, 'missing_inventory': not bool(items), 'coverage_note': '没有订单覆盖声明时仅将有订单的日期视为已观察日期 零销量与缺失数据不混同'}
+
+
+REORDER_RISKS = {'CRITICAL', 'HIGH', 'MEDIUM'}
+
+
+def replenishment_lines(session, tenant_id, as_of: date, store_id: str | None) -> list[dict]:
+    report = inventory_report(session, tenant_id, as_of, store_id)
+    lines = []
+    for item in report["items"]:
+        quantity = item.get("reorder_quantity") or 0
+        if item.get("risk") not in REORDER_RISKS or not quantity:
+            continue
+        if item.get("status") in {"insufficient_data", "no_demand"}:
+            continue
+        lines.append({
+            "store_id": item["store_id"], "sku": item["sku"], "product_id": item["product_id"],
+            "on_hand": item.get("on_hand"), "available": item.get("available"),
+            "reorder_quantity": quantity, "risk": item["risk"],
+            "coverage_days": item.get("coverage_days"),
+            "evidence_id": item.get("evidence_id"),
+            "daily_sales": item.get("daily_sales"),
+        })
+    lines.sort(key=lambda row: (-row["reorder_quantity"], row["sku"]))
+    return lines
