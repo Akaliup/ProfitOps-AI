@@ -1,5 +1,11 @@
 # ProfitOps AI
 
+## 交互演示
+
+Windows 双击 [start-interview.cmd](start-interview.cmd)，或运行 `python scripts/dev.py --interview --open-browser`。本机会为这次演示新建合成账本，关闭外部模型服务。可现场调整广告预算、验证亏损拦截，再按提案编号找回模拟采购草稿。
+
+运行 `python scripts/package_showcase.py` 可生成独立网页与上传包。详见[面试演示与网页发布指南](docs/INTERVIEW.md)，包含 90 秒操作顺序、预期数字和给 HR 的介绍。
+
 ## Multi-store weekly intelligence
 
 ### 五分钟本地演示

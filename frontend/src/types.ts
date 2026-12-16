@@ -120,12 +120,43 @@ export interface Analysis {
   attempts: number; max_attempts: number; next_run_at: string | null;
   request_id: string; created_at: string; replayed?: boolean;
 }
+export interface SupplyRow {
+  store_id: string; sku: string; name: string; supplier: string; unit_cents: number; units: number
+  on_hand: number; reserved: number; available: number; inbound_quantity: number; timely_inbound: number
+  lead_time_days: number; inbound_eta: string; daily_sales: string; effective_days: number
+  moq: number; case_pack: number; at_risk: boolean; late: boolean; evidence_id: string
+  reorder_quantity: number; allocated: number; subtotal: number
+}
+export interface SupplyPlan {
+  plan_hash: string; budget_cents: number; spent: number; remaining: number; as_of: string
+  rows: SupplyRow[]; currency: 'USD'; simulation: true
+}
+export interface Requisition {
+  id: string; state: 'draft'; total_cents: number; currency: 'USD'
+  lines: SupplyRow[]; plan_hash: string; simulation: true
+}
 export interface Execution {
   execution_id: string; recommendation_id: string; status: string; simulation: boolean; replayed?: boolean;
-  result: { message: string; sku: string; before?: { daily_budget: number }; after?: { daily_budget: number }; external_calls: number; side_effect_count: number } | null;
+  result: { message: string; sku: string; before?: { daily_budget: number }; after?: { daily_budget: number }; external_calls: number; side_effect_count: number; requisition?: Requisition } | null;
   error: { code: string; message: string } | null; request_id?: string;
 }
+export interface BudgetReview {
+  adjustment_pct: number
+  lost_units: number
+}
+export interface BudgetScenario extends BudgetReview {
+  days: number
+  baseline_daily_budget: number
+  proposed_daily_budget: number
+  saving: number
+  lost_contribution: number
+  profit_delta: number
+  break_even_units: number
+}
 export interface ApprovalSnapshot {
+  supply_hash?: string
+  budget_review?: BudgetScenario
+  original_action?: Record<string, unknown>
   version: number; snapshot_type: string; captured_at: string;
   scope: { period: Period; store_id: string | null };
   ledger_hash: string; action_hash: string;

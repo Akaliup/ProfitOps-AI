@@ -386,6 +386,15 @@ class DecisionRequest(StrictModel):
     reason: str = Field(min_length=2, max_length=500)
 
 
+class BudgetReview(StrictModel):
+    adjustment_pct: int = Field(strict=True, ge=1, le=15)
+    lost_units: int = Field(strict=True, ge=0)
+
+
+class ApprovalRequest(DecisionRequest):
+    budget_review: BudgetReview | None = None
+
+
 class LoginRequest(StrictModel):
     email: str = Field(min_length=3, max_length=200)
     password: str = Field(min_length=1, max_length=200)

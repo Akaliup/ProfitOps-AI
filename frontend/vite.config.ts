@@ -4,6 +4,7 @@ import tailwindcss from '@tailwindcss/vite'
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  build: { rollupOptions: { input: ['index.html', 'showcase.html'] } },
   server: {
     port: Number(process.env.PROFITOPS_WEB_PORT ?? 5180),
     strictPort: true,

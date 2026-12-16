@@ -38,7 +38,7 @@ from .observability import (
 )
 from .ops import build_ops_summary
 from .schemas import (
-    AnalysisRequest, DecisionRequest, KnowledgeDocumentInput, KnowledgeSearchInput,
+    AnalysisRequest, ApprovalRequest, DecisionRequest, KnowledgeDocumentInput, KnowledgeSearchInput,
     LoginRequest, LoginResponse,
 )
 from .security import (
@@ -685,11 +685,12 @@ def create_app(settings: Settings | None = None, *, inline_jobs: bool | None = N
 
     def decision(recommendation_id, body, request, actor, verb):
         with factory.begin() as session:
-            row = decide(session, recommendation_id, verb, body.reason, actor, request.state.request_id)
+            review = body.budget_review if isinstance(body, ApprovalRequest) else None
+            row = decide(session, recommendation_id, verb, body.reason, actor, request.state.request_id, review)
             return recommendation_view(row)
 
     @app.post("/api/recommendations/{recommendation_id}/approve", tags=["approval"])
-    def approve(recommendation_id: str, body: DecisionRequest, request: Request, actor: Actor = Depends(identity)):
+    def approve(recommendation_id: str, body: ApprovalRequest, request: Request, actor: Actor = Depends(identity)):
         return decision(recommendation_id, body, request, actor, "approve")
 
     @app.post("/api/recommendations/{recommendation_id}/reject", tags=["approval"])
@@ -789,6 +790,23 @@ def create_app(settings: Settings | None = None, *, inline_jobs: bool | None = N
             return _proposal_payload(row, replayed)
 
     from .proposals import PriceProposalInput, ProposalScope, create_budget, create_price_review, create_replenishment
+    from .supply import SupplyProposal, SupplyRequest, preview_supply, propose_supply
+
+    def check_supply_demo(actor):
+        if not settings.demo_mode or actor.tenant_id != "demo":
+            raise DomainError("demo_disabled", "合成供应商仅限演示租户", 403)
+        require_role(actor, "analyst", "approver")
+
+    @app.post("/api/demo/supply/preview", tags=["demo"])
+    def preview_purchase(payload: SupplyRequest, actor: Actor = Depends(identity)):
+        check_supply_demo(actor)
+        with factory() as session:
+            return preview_supply(session, actor, payload)
+
+    @app.post("/api/demo/supply/propose", tags=["demo"])
+    def propose_purchase(payload: SupplyProposal, request: Request, actor: Actor = Depends(identity)):
+        check_supply_demo(actor)
+        return _run_proposal(propose_supply, payload, request, actor)
 
     @app.post("/api/proposals/replenishment", tags=["workspace"])
     def propose_replenishment(payload: ProposalScope, request: Request, actor: Actor = Depends(identity)):

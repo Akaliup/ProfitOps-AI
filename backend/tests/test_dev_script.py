@@ -37,3 +37,17 @@ def test_demo_db_flag_points_at_isolated_copy(monkeypatch):
         [__import__("sys").executable, str(ROOT / "scripts" / "dev.py"), "--help"],
         check=True, capture_output=True, text=True,
     ).stdout
+
+
+def test_interview_uses_fresh_local_ledger_and_offline_providers(monkeypatch):
+    dev = _load_dev()
+    monkeypatch.setenv("LLM_PROVIDER", "deepseek")
+    monkeypatch.setenv("KNOWLEDGE_EMBEDDING_PROVIDER", "openai")
+    monkeypatch.setenv("PROFITOPS_DATABASE_URL", "sqlite:///data/profitops.db")
+    first = dev.service_environment(False, interview=True)
+    second = dev.service_environment(False, interview=True)
+    assert first["PROFITOPS_DATABASE_URL"].startswith("sqlite:///" + (ROOT / "data/interviews").as_posix() + "/")
+    assert first["PROFITOPS_DATABASE_URL"] != second["PROFITOPS_DATABASE_URL"]
+    assert first["LLM_PROVIDER"] == "disabled"
+    assert first["KNOWLEDGE_EMBEDDING_PROVIDER"] == "hashing"
+    assert os.environ["PROFITOPS_DATABASE_URL"] == "sqlite:///data/profitops.db"
