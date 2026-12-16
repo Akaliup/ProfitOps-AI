@@ -151,6 +151,14 @@ Provider 外层由 `CircuitBreakerProvider` 计量并保护：连续可重试错
 
 工具统一返回 `{ok,data,error}`，Pydantic 校验输入与输出；权限在 Tool Registry 与业务处理器双层验证。当前注册 9 个工具；`get_profit_analysis`、`get_sku_breakdown` 与 `search_knowledge` 是面向模型的原生只读工具。前两者输入只有 `MetricsInput`（period/store_id），由服务端用可信账本调用既有 `fetch_metrics`/`build_report`/`analyze_drivers` 计算，模型不能提交 `RawMetrics` 或完整报告；`search_knowledge` 只接受 `{query,top_k}`，无 period 范围要求，返回可引用的 chunk_id。每个工具在 `/api/tools` 声明 `policy`：`safe`（只读、纯计算或仅写本系统提案）、`ask`（必须经人工审批后执行的模拟动作）、`deny`（外部系统副作用，注册表直接拒绝，当前未注册）。`ask` 工具由审批状态机与 approver 角色双重约束。模型可见工具另受 `LLM_TOOL_ALLOWLIST`、`effect`、`policy` 和角色四重限制；`create_recommendation` 虽为 `safe`，但 `effect=database_write`，不会暴露给模型。工具参数失败为 invalid_tool_input，执行失败保留代码和消息。
 
+## 交互演示的审批与限额补货
+
+- 经营调查以广告支出为主要影响项时，`POST /api/recommendations/{id}/approve` 可额外接收 `budget_review`，仅含整数 `adjustment_pct`（1 至 15）及 `lost_units`（0 至目标 SKU 本期销量）。普通批准仍可只传 `reason`，驳回不接收测算参数。审批人权限、证据和账本校验均保留。
+- 服务端按账本重算。日预算为本期广告费除以天数，调整后日预算为原日预算乘以保留比例，均向上取整到美分。节省额为两者之差乘以天数。销量损失为（本期净利润加广告费）乘以少卖件数再除以销量，向上取整到美分。预计利润变化为节省额减去销量损失。非正时返回 409 `budget_not_profitable`，建议仍待审批。批准后 `body.approval` 保留 `original_action`、`budget_review`、最终动作及其摘要。
+- `POST /api/demo/supply/preview` 仅供启用演示模式的 demo 租户分析师和审批人调用。请求为 `budget_cents`（1 至 10000000 的整数）和可选 `store_id`。按最近 30 天销量、库存及合成报价生成 `rows`，返回 `spent`、`remaining` 和 `plan_hash`。可售天数不超过 14 天的行按可售天数、SKU、店铺依次分配，遵守起订量和整箱限制。
+- `POST /api/demo/supply/propose` 在同一请求上增加 `plan_hash`。服务端重算，摘要不符返回 409 `supply_stale`，没有可分配行返回 409 `no_allocation`。相同租户、范围、账本与方案复用提案。走既有审批与模拟执行接口，审批保存 `supply_hash`，执行前再校验明细及摘要。
+- 使用 `GET /api/recommendations/{id}` 读取 `execution.result.requisition`。草稿带有 `MR-` 编号、`state=draft`、`simulation=true`、`currency=USD`、`total_cents`、`lines` 和 `plan_hash`。重复执行返回同一张草稿。模拟丢失响应由页面在写入成功后忽略结果实现，未向外部系统发送请求。
+
 ## 工作台九视图（不新增控制面）
 
 `GET /api/workspace/overview` 按当前租户账本返回总览、分店贡献和异常。分店销售额、净利润必须加总等于未筛选店铺的总览；`stores_reconciled=false` 表示对账失败。库存数量只来自已导入的 `source_records(kind=inventory)`，没有快照时 `missing=true`，不得填原型里的虚构 SKU 数。`GET /api/workspace/campaigns` 只汇总广告来源行；种子账本的每日广告账单不会被改写成计划 ROAS。

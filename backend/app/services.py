@@ -16,7 +16,7 @@ from .metrics import (
 )
 from .models import Analysis, Execution, Recommendation, lease_is_live, new_id, utcnow
 from .schemas import (
-    DriverReport, ExecuteOutput, KnowledgeCitation, KnowledgeContext, MetricsInput,
+    BudgetReview, DriverReport, ExecuteOutput, KnowledgeCitation, KnowledgeContext, MetricsInput,
     MetricsReport, Period, RecommendationInput, RecommendationOutput, StrictModel,
 )
 from .security import Actor, require_role, scoped_idempotency_key
@@ -84,7 +84,23 @@ def _verify_replenishment(session, recommendation, scope, tenant_id, *, executin
         as_of = date.fromisoformat(proposal.get("as_of", ""))
     except (TypeError, ValueError):
         as_of = None
-    if as_of and isinstance(stored, list) and stored:
+    frozen = (recommendation.body.get("approval") or {}).get("supply_hash")
+    if proposal.get("kind") == "limited_replenishment" or frozen:
+        from .supply import supply_plan
+        plan = proposal.get("plan") or {}
+        try:
+            fresh = supply_plan(session, tenant_id, scope, plan["budget_cents"])
+            lines = [dict(row, reorder_quantity=row["allocated"]) for row in fresh["rows"] if row["allocated"]]
+            if (plan == fresh and lines and lines == stored and proposal.get("kind") == "limited_replenishment"
+                    and recommendation.action.get("sku") == lines[0]["sku"]
+                    and recommendation.action.get("product_id") == lines[0]["product_id"]
+                    and recommendation.action.get("line_count") == len(lines)
+                    and recommendation.action.get("replenish_quantity") == sum(row["allocated"] for row in lines)
+                    and (not executing or frozen == _canonical_hash(plan))):
+                return
+        except (DomainError, KeyError, TypeError):
+            pass
+    elif as_of and isinstance(stored, list) and stored:
         current = replenishment_lines(session, tenant_id, as_of, scope.store_id)
         if sorted(map(_canonical_hash, stored)) == sorted(map(_canonical_hash, current)):
             return
@@ -312,7 +328,38 @@ def assert_simulation_only(action: dict) -> None:
         )
 
 
-def decide(session: Session, recommendation_id: str, decision: str, reason: str, actor: Actor, request_id: str):
+def review_budget(snapshot: dict, review: BudgetReview) -> dict:
+    original = snapshot["action"]
+    if original["type"] != "adjust_ad_budget":
+        raise DomainError("not_budget_action", "只有广告预算建议支持压力测试", 409)
+    target = max(snapshot["sku_breakdown"], key=lambda row: row["ad_spend_delta"])
+    totals = target["current"]
+    days = Period.model_validate(snapshot["scope"]["period"]).days
+    baseline = (totals["ad_spend"] + days - 1) // days
+    if (target["product_id"] != original["product_id"] or target["sku"] != original["sku"]
+            or not baseline or baseline != original["baseline_daily_budget"]):
+        raise DomainError("budget_basis_changed", "预算依据已变化，请重新分析", 409)
+    units = totals["units"]
+    contribution = totals["net_profit"] + totals["ad_spend"]
+    if not units or contribution <= 0 or review.lost_units > units:
+        raise DomainError("invalid_budget_basis", "请核对销量与扣除广告费前的贡献利润", 422)
+    proposed = (baseline * (100 - review.adjustment_pct) + 99) // 100
+    saving = (baseline - proposed) * days
+    loss = (contribution * review.lost_units + units - 1) // units
+    impact = saving - loss
+    result = {
+        **review.model_dump(), "days": days, "baseline_daily_budget": baseline,
+        "proposed_daily_budget": proposed, "saving": saving, "lost_contribution": loss,
+        "profit_delta": impact, "break_even_units": min(units, saving * units // contribution),
+    }
+    if impact <= 0:
+        raise DomainError("budget_not_profitable", "预计利润没有改善，请调整假设或驳回", 409,
+                          result, audit_action="recommendation.budget_blocked")
+    return result
+
+
+def decide(session: Session, recommendation_id: str, decision: str, reason: str, actor: Actor,
+           request_id: str, review: BudgetReview | None = None):
     require_role(actor, "approver")
     status = "approved" if decision == "approve" else "rejected"
     recommendation = session.scalar(select(Recommendation).where(
@@ -333,6 +380,27 @@ def decide(session: Session, recommendation_id: str, decision: str, reason: str,
         assert_simulation_only(recommendation.action)
     body = recommendation.body if isinstance(recommendation.body, dict) else {}
     snapshot = _approval_snapshot(session, recommendation, analysis) if status == "approved" else None
+    action = recommendation.action
+    proposal = body.get("proposal") or {}
+    if snapshot is not None and proposal.get("kind") == "limited_replenishment":
+        snapshot["supply_hash"] = _canonical_hash(proposal["plan"])
+    if review is not None and snapshot is not None:
+        if body.get("proposal") or (body.get("primary_driver") or {}).get("metric") != "ad_spend":
+            raise DomainError("not_budget_action", "仅支持经营调查生成的广告预算建议", 409)
+        scenario = review_budget(snapshot, review)
+        action = {**action, "adjustment_pct": review.adjustment_pct,
+                  "proposed_daily_budget": scenario["proposed_daily_budget"]}
+        snapshot.update(original_action=snapshot["action"], action=action,
+                        action_hash=_canonical_hash(action), budget_review=scenario)
+        body = {
+            **body,
+            "recommendation": f"将 {action['sku']} 参考日预算下调 {review.adjustment_pct}%，仅模拟执行。",
+            "expected_impact": {
+                "kind": "conditional_scenario", "horizon_days": scenario["days"],
+                "profit_improvement_min": scenario["profit_delta"], "profit_improvement_max": scenario["saving"],
+                "explanation": f"假设日预算用尽、单位贡献不变，销量少 {review.lost_units} 件至不变的情景区间。",
+            },
+        }
     if snapshot is not None:
         body = {**body, "approval": snapshot}
     changed = session.execute(update(Recommendation).where(
@@ -343,6 +411,7 @@ def decide(session: Session, recommendation_id: str, decision: str, reason: str,
         approved_by=actor.id if status == "approved" else None,
         approval_reason=reason,
         body=body,
+        action=action,
     ))
     if changed.rowcount != 1:
         raise DomainError("invalid_transition", "只有待审批建议可以批准或拒绝", 409)
@@ -350,6 +419,8 @@ def decide(session: Session, recommendation_id: str, decision: str, reason: str,
     session.refresh(recommendation)
     analysis.status = "approved" if status == "approved" else "rejected"
     details = {"reason": reason, "status": status}
+    if snapshot and "budget_review" in snapshot:
+        details["budget_review"] = snapshot["budget_review"]
     if snapshot is not None:
         details.update({
             "snapshot_version": snapshot["version"],
@@ -481,6 +552,16 @@ def execute_once(session: Session, recommendation_id: str, key: str, actor: Acto
     try:
         action = SimulationAction.model_validate(recommendation.action)
         execution.result = simulate_action(action)
+        if snapshot.get("supply_hash"):
+            proposal = body["proposal"]
+            execution.result = {
+                **execution.result,
+                "requisition": {
+                    "id": "MR-" + execution.id, "state": "draft", "simulation": True,
+                    "total_cents": proposal["plan"]["spent"], "currency": "USD",
+                    "lines": proposal["lines"], "plan_hash": snapshot["supply_hash"],
+                },
+            }
         execution.status = recommendation.status = "executed"
         record(session, actor, "execution.executed", "recommendation", recommendation_id, request_id, details=execution.result)
     except Exception as exc:

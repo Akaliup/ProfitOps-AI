@@ -38,6 +38,7 @@ export function AppHeader({ pageLabel, collapsed, demo, identity, theme, onToggl
         工作空间<span className='mx-1.5 text-border'>/</span><span className='font-medium text-foreground'>{pageLabel}</span>
       </div>
       <div className='ml-auto flex items-center gap-2'>
+        <a className='hidden text-sm font-medium text-primary transition-transform hover:scale-105 sm:inline-flex' href='./showcase.html'>交互演示</a>
         <Badge variant='outline' className='hidden gap-1.5 font-normal text-muted-foreground lg:inline-flex'>
           <span className='size-1.5 rounded-full bg-emerald-500' />
           演示环境 · 仅模拟
