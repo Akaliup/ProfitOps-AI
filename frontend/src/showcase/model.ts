@@ -1,4 +1,5 @@
 import type { BudgetReview, BudgetScenario, KnowledgeHit, Metrics, Requisition, Step, SupplyPlan } from '../types'
+import type { TrialService } from './selection'
 
 export const stores = [
   { id: '', name: '全部店铺' },
@@ -33,6 +34,7 @@ export interface Receipt {
 export interface EventRow { action: string; actor: string; time: string; request?: string }
 
 export interface Workbench {
+  trials: TrialService
   reset?: () => void
   supply(store: string, budget: number): Promise<SupplyPlan>
   propose(store: string, plan: SupplyPlan): Promise<{ id: string; status: string }>

@@ -1,6 +1,6 @@
 import { createRoot } from 'react-dom/client'
 import { api, request } from '../api'
-import type { Audit, Demo, Recommendation, SupplyPlan } from '../types'
+import type { Audit, Demo, Recommendation, SupplyPlan, TrialPlan } from '../types'
 import { Showcase } from './Showcase'
 import { forecast, type Workbench } from './model'
 
@@ -12,8 +12,34 @@ function token(role: 'approver' | 'analyst') {
 }
 const scope = (storeId: string) => ({ days: 30, storeId })
 
+function trialState(row: Recommendation) {
+  return { id: row.id, status: row.status, reason: row.approval_reason ?? undefined, draft: row.execution?.result?.trial }
+}
+
 const bench: Workbench = {
   live: true,
+  trials: {
+    evaluate(item) {
+      return request<TrialPlan>('/api/demo/selection/evaluate', token('analyst'), {
+        method: 'POST', body: JSON.stringify(item),
+      })
+    },
+    async propose(plan) {
+      const row = await request<Recommendation>('/api/demo/selection/propose', token('analyst'), {
+        method: 'POST', body: JSON.stringify({ candidate: plan.candidate, plan_hash: plan.plan_hash }),
+      })
+      return trialState(row)
+    },
+    async decide(id, approve, reason) {
+      return trialState(await api.decision(token('approver'), id, approve ? 'approve' : 'reject', reason))
+    },
+    async execute(id) {
+      const result = await api.execute(token('approver'), id)
+      if (!result.simulation || result.result?.external_calls !== 0) throw new Error('试采回执异常，请人工核实')
+      const row = await request<Recommendation>('/api/recommendations/' + id, token('analyst'))
+      return { draft: row.execution?.result?.trial, replayed: !!result.replayed }
+    },
+  },
   async supply(store, budget) {
     return request<SupplyPlan>('/api/demo/supply/preview', token('analyst'), {
       method: 'POST', body: JSON.stringify({ store_id: store || null, budget_cents: budget }),

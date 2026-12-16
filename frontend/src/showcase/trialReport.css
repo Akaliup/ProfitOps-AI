@@ -1,0 +1,36 @@
+.printTrial { display: none }
+@media print {
+  @page { size: A4; margin: 14mm 16mm }
+  html:has(main > :not([hidden]) > .printTrial) { background: white; print-color-adjust: exact }
+  #root:has(main > :not([hidden]) > .printTrial) > :not(main),
+  main:has(> :not([hidden]) > .printTrial) > :not(:has(> .printTrial)),
+  main > :not([hidden]):has(> .printTrial) > :not(.printTrial) { display: none }
+  main.wrap:has(> :not([hidden]) > .printTrial) { width: 100%; margin: 0 }
+  .printTrial { display: block; color: #142039; font-size: 13px; overflow-wrap: anywhere }
+  .printTrial header { padding-bottom: 12px; border-bottom: 2px solid var(--blue); font-size: 12px }
+  .printTrial header b { display: flex; align-items: center; gap: 7px; font-size: 17px; color: var(--blue) }
+  .reportTitle { gap: 18px; margin: 22px 0 16px }
+  .reportTitle h1 { font-size: 26px; margin: 3px 0 0; letter-spacing: -.025em }
+  .reportTitle > :last-child { text-align: right; min-width: 110px }
+  .reportTitle b { font-size: 20px; color: #1648c8 }
+  .reportMetrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); background: #edf4ff; padding: 17px; gap: 10px; border-radius: 10px }
+  .reportMetrics strong { display: block; font-size: 22px; color: #174ecc }
+  .printTrial h2 { margin: 22px 0 9px; font-size: 16px; break-after: avoid }
+  .printTrial p { margin: 3px 0; line-height: 1.7; color: #384866 }
+  .printTrial table { border-collapse: collapse; width: 100%; margin: 12px 0; text-align: right }
+  .printTrial tr, .reportReview, .reportMetrics, .reportEvidence { break-inside: avoid }
+  .printTrial th, .printTrial td { padding: 8px 10px; border-bottom: 1px solid #e3e8f1 }
+  .printTrial th { color: #50607a; background: #f4f7fc; font-weight: 500 }
+  .printTrial tr > :first-child { text-align: left }
+  .printTrial tbody tr:first-child { font-weight: 650 }
+  .printTrial .bad { color: #b51e3c }
+  .reportEvidence { display: grid; grid-template-columns: 4fr 5fr; gap: 28px; align-items: center }
+  .reportFactor { display: grid; grid-template-columns: 65px 1fr 52px; gap: 8px; align-items: center; line-height: 2 }
+  .reportFactor span, .reportFactor i { display: block; background: #e9effb; height: 6px; border-radius: 4px }
+  .reportFactor i { background: #3874ed }
+  .reportFactor b { text-align: right }
+  .reportReview { margin: 20px 0 15px; padding: 13px 17px; border: 1px solid #cddbf4; border-radius: 10px }
+  .reportReview h2 { margin: 0 }
+  .reportReview h2 span { font-size: 14px; color: #204eac }
+  .printTrial small { margin-top: 4px; color: #4d5f7b; font-size: 11px }
+}

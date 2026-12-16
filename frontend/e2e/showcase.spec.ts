@@ -15,7 +15,7 @@ for (const offline of [false, true]) {
       page.on('request', request => { if (/^https?:/.test(request.url())) errors.push(request.url()) })
     }
     const button = (name: string) => page.getByRole('button', { name, exact: true })
-    await page.goto(offline ? pathToFileURL(archive).href : '/showcase.html')
+    await page.goto((offline ? pathToFileURL(archive).href : '/showcase.html') + '#profit')
     await expect(button('开始调查')).toBeVisible()
     await expect(page.getByText('$45,600', { exact: true })).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath('overview.png'), fullPage: true, animations: 'disabled' })

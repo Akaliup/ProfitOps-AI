@@ -120,6 +120,51 @@ export interface Analysis {
   attempts: number; max_attempts: number; next_run_at: string | null;
   request_id: string; created_at: string; replayed?: boolean;
 }
+export interface Candidate {
+  sku: string
+  name: string
+  category: string
+  supplier: string
+  price: number
+  cost: number
+  freight: number
+  ads: number
+  fee_bps: number
+  units: number
+  previous: number
+  trend: number[]
+  rival_price: number
+  sellers: number
+  lead_days: number
+  moq: number
+  quality: number
+  sources: string[]
+}
+export type TrialBlock = 'margin' | 'budget' | 'quality' | 'delivery' | 'score'
+export interface TrialPlan {
+  policy: string
+  candidate: Candidate
+  commission: number
+  contribution: number
+  margin_bps: number
+  break_even: number
+  lot_cost: number
+  scores: Record<'margin' | 'demand' | 'trend' | 'competition' | 'supply', number>
+  score: number
+  blocks: TrialBlock[]
+  plan_hash: string
+}
+export interface TrialDraft {
+  id: string
+  simulation: true
+  state: 'draft'
+  plan_hash: string
+  sku: string
+  supplier: string
+  quantity: number
+  unit_cents: number
+  total_cents: number
+}
 export interface SupplyRow {
   store_id: string; sku: string; name: string; supplier: string; unit_cents: number; units: number
   on_hand: number; reserved: number; available: number; inbound_quantity: number; timely_inbound: number
@@ -137,7 +182,7 @@ export interface Requisition {
 }
 export interface Execution {
   execution_id: string; recommendation_id: string; status: string; simulation: boolean; replayed?: boolean;
-  result: { message: string; sku: string; before?: { daily_budget: number }; after?: { daily_budget: number }; external_calls: number; side_effect_count: number; requisition?: Requisition } | null;
+  result: { message: string; sku: string; before?: { daily_budget: number }; after?: { daily_budget: number }; external_calls: number; side_effect_count: number; requisition?: Requisition; trial?: TrialDraft } | null;
   error: { code: string; message: string } | null; request_id?: string;
 }
 export interface BudgetReview {
@@ -154,6 +199,7 @@ export interface BudgetScenario extends BudgetReview {
   break_even_units: number
 }
 export interface ApprovalSnapshot {
+  trial_hash?: string
   supply_hash?: string
   budget_review?: BudgetScenario
   original_action?: Record<string, unknown>
@@ -178,6 +224,7 @@ export interface Recommendation {
     approval?: ApprovalSnapshot | null;
     proposal?: {
       kind?: string;
+      plan?: TrialPlan | SupplyPlan;
       as_of?: string;
       margin_check?: { ok: boolean; text: string; margin_pct?: number; floor_pct?: number };
       basis?: { units: number; sales: number; cogs: number; discounts: number; platform_fees: number; current_asp: number; current_margin_pct: number | null; formula: string };

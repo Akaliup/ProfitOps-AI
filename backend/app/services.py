@@ -20,6 +20,7 @@ from .schemas import (
     MetricsReport, Period, RecommendationInput, RecommendationOutput, StrictModel,
 )
 from .security import Actor, require_role, scoped_idempotency_key
+from .selection import verify_trial
 
 
 APPROVAL_SNAPSHOT_VERSION = 1
@@ -27,7 +28,7 @@ MAX_REPLENISHMENT_LINES = 500
 
 
 class SimulationAction(StrictModel):
-    type: Literal["adjust_ad_budget", "create_review_task", "simulate_replenishment", "simulate_price_review"]
+    type: Literal["adjust_ad_budget", "create_review_task", "simulate_replenishment", "simulate_price_review", "simulate_trial_purchase"]
     simulation: Literal[True] = True
     product_id: str
     sku: str
@@ -382,6 +383,10 @@ def decide(session: Session, recommendation_id: str, decision: str, reason: str,
     snapshot = _approval_snapshot(session, recommendation, analysis) if status == "approved" else None
     action = recommendation.action
     proposal = body.get("proposal") or {}
+    if snapshot is not None:
+        trial_hash = verify_trial(recommendation, analysis)
+        if trial_hash:
+            snapshot["trial_hash"] = trial_hash
     if snapshot is not None and proposal.get("kind") == "limited_replenishment":
         snapshot["supply_hash"] = _canonical_hash(proposal["plan"])
     if review is not None and snapshot is not None:
@@ -421,6 +426,8 @@ def decide(session: Session, recommendation_id: str, decision: str, reason: str,
     details = {"reason": reason, "status": status}
     if snapshot and "budget_review" in snapshot:
         details["budget_review"] = snapshot["budget_review"]
+    if snapshot and "trial_hash" in snapshot:
+        details["trial_hash"] = snapshot["trial_hash"]
     if snapshot is not None:
         details.update({
             "snapshot_version": snapshot["version"],
@@ -444,6 +451,12 @@ def simulate_action(action: SimulationAction) -> dict:
             "action_type": action.type, "sku": action.sku,
             "before": {"daily_budget": action.baseline_daily_budget},
             "after": {"daily_budget": action.proposed_daily_budget}, "currency": "USD",
+            "side_effect_count": 1, "external_calls": 0,
+        }
+    if action.type == "simulate_trial_purchase":
+        return {
+            "simulation": True, "message": "新品试采草稿已保存，未向供应商下单。",
+            "action_type": action.type, "sku": action.sku, "currency": "USD",
             "side_effect_count": 1, "external_calls": 0,
         }
     if action.type == "simulate_replenishment":
@@ -542,6 +555,12 @@ def execute_once(session: Session, recommendation_id: str, key: str, actor: Acto
             audit_action="execution.stale",
         )
     _verify_replenishment(session, recommendation, scope, actor.tenant_id, executing=True)
+    analysis = session.scalar(select(Analysis).where(
+        Analysis.id == recommendation.analysis_id, Analysis.tenant_id == actor.tenant_id,
+    ))
+    if analysis is None:
+        raise DomainError("analysis_not_found", "分析不存在", 404)
+    trial_hash = verify_trial(recommendation, analysis, approved_hash=snapshot.get("trial_hash", ""))
     execution = Execution(
         id=new_id(), tenant_id=actor.tenant_id, recommendation_id=recommendation_id, idempotency_key=key,
         status="executing", actor=actor.id, request_id=request_id, simulation=True,
@@ -552,6 +571,14 @@ def execute_once(session: Session, recommendation_id: str, key: str, actor: Acto
     try:
         action = SimulationAction.model_validate(recommendation.action)
         execution.result = simulate_action(action)
+        if trial_hash:
+            plan = body["proposal"]["plan"]
+            item = plan["candidate"]
+            execution.result["trial"] = {
+                "id": "TR-" + execution.id, "state": "draft", "simulation": True,
+                "plan_hash": trial_hash, "sku": item["sku"], "supplier": item["supplier"],
+                "quantity": item["moq"], "unit_cents": item["cost"], "total_cents": plan["lot_cost"],
+            }
         if snapshot.get("supply_hash"):
             proposal = body["proposal"]
             execution.result = {
@@ -568,11 +595,6 @@ def execute_once(session: Session, recommendation_id: str, key: str, actor: Acto
         execution.status = recommendation.status = "execution_failed"
         execution.error = {"code": "simulation_failed", "message": str(exc), "exception_type": type(exc).__name__}
         record(session, actor, "execution.failed", "recommendation", recommendation_id, request_id, "failure", execution.error)
-    analysis = session.scalar(select(Analysis).where(
-        Analysis.id == recommendation.analysis_id, Analysis.tenant_id == actor.tenant_id,
-    ))
-    if analysis is None:
-        raise DomainError("analysis_not_found", "分析不存在", 404)
     analysis.status = execution.status
     session.flush()
     return execution_output(execution)
