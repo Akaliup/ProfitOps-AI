@@ -1,5 +1,20 @@
 # ProfitOps AI Agent 评测报告（Phase 2B / Phase 2D / RAG）
 
+## 跨境选品与岗位验收
+
+本轮评测由 Codex 辅助实现并执行。使用合成账本、报表样例、临时 SQLite、离线向量和关闭模型的演示环境。以下结果验证规则、工作流与交互，不能据此推断真实选品成功率、节省工时或经营收益。
+
+| 岗位或输入 | 可复核结果 | 证据位置 |
+| --- | --- | --- |
+| 选品分析师 | GAN-65 得 97 分，单件贡献 990 美分。采购 1640 美分时恰好达标，1641 美分时贡献率 1496 基点且不能提案。拦截分数、利润、质量、交期与预算越界 | `backend/tests/test_selection.py`、`frontend/src/showcase/selection.test.ts` |
+| 报表处理 | 校验缺列、重复、冲突、日期排序、订单窗口、作废订单排除与十进制换算。浏览器读取带别名的 XLSX 和 BRL 竞品 CSV，确认前不写入 | `frontend/src/showcase/selection.test.ts`、`frontend/e2e/selection.spec.ts` |
+| 试采复核 | 分析员无权批准，变更条件被拦截。三次并发执行只写一张草稿。桌面本机版和手机尺寸离线版分别验证批准、驳回、回读和报告导出 | `backend/tests/test_selection.py`、`frontend/e2e/selection.spec.ts` |
+| 决策单 | 打印模式下只显示选中商品的测算和复核结果。检查临界报价、495 美元预计贡献、回读编号和驳回后旧编号清除情况，输出 A4 PDF | `frontend/e2e/selection.spec.ts` |
+| 经营分析师 | 预计利润未改善禁止批准，调整后可执行，重复操作复用回执 | `backend/tests/test_budget_review.py`、`frontend/e2e/showcase.spec.ts` |
+| 采购助理 | 合成账本 750 美元预算分配 672 美元，模拟响应丢失可按编号回读 | `backend/tests/test_interview_supply.py`、`frontend/e2e/showcase.spec.ts` |
+
+复现时先使用隔离环境运行 `python -m pytest backend/tests -q`、`npm --prefix frontend test` 和 `npm --prefix frontend run build`。再执行 `python scripts/package_showcase.py` 生成单页，运行 `npm --prefix frontend run test:e2e -- selection.spec.ts showcase.spec.ts --workers=1`。浏览器测试使用 Chromium，移动端为 390 × 844 窗口，离线文件用 file 协议打开并监控 HTTP 请求。没有测试真人商户数据、真实平台授权或真机浏览器。
+
 - 日期：2026-10-31（首部与第 1–11 节为 Phase 2B 记录）；RAG、回放与 Phase 2D 记录为 2026-11-01
 - 分支：`feat/deepseek-llm-agent`（Phase 2B）；Phase 2D 与回放评测分支为 `feat/agent-evaluation-trace`
 - 模型：`deepseek-flash`（DeepSeek-V4.1-Flash-1017）

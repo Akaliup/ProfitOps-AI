@@ -1,12 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
+import { FileUp, UsersRound } from 'lucide-react'
 import { ArrowRight, BookOpen, ChartNoAxesCombined, Check, ChevronDown, CircleCheck, Database, Fingerprint, Github, History, LoaderCircle, Play, RotateCcw, ScanSearch, ShieldCheck, SlidersHorizontal, Store, Workflow } from 'lucide-react'
 import type { Metrics } from '../types'
 import { Evidence, Dialog, History as Trace, Intro, sourceUrl } from './Details'
 import { Ledger, Products } from './Ledger'
 import { Supply } from './Supply'
+import { SelectionDesk } from './SelectionDesk'
+import { areas, Roles, roles, type Area } from './Roles'
 import { forecast, money, stores, targetRow, type Decision, type Investigation, type Receipt, type Workbench } from './model'
 import './showcase.css'
+import './selection.css'
 
 function transition(update: () => void) {
   if (document.startViewTransition && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
@@ -25,7 +29,11 @@ const guide = [
 ]
 
 export function Showcase({ bench }: { bench: Workbench }) {
-  const [supply, setSupply] = useState(location.hash === '#supply')
+  const [area, setArea] = useState<Area>(areas.find(key => location.hash === '#' + key) ?? 'selection')
+  const supply = area === 'supply'
+  const selection = area === 'selection'
+  const [origin, setOrigin] = useState('巴西市场 · 3C 配件 · 合成数据')
+  const [selectionVersion, setSelectionVersion] = useState(0)
   const [store, setStore] = useState('')
   const [report, setReport] = useState<Metrics>()
   const [job, setJob] = useState<Investigation>()
@@ -43,10 +51,14 @@ export function Showcase({ bench }: { bench: Workbench }) {
   const target = job && targetRow(job)
   const blocked = scenario && scenario.profit_delta <= 0
   const working = Boolean(busy)
-  function switchCase(value: boolean) {
+  function switchCase(value: Area) {
+    if (working) return
     transition(() => {
-      setSupply(value)
-      window.history.replaceState(null, '', value ? '#supply' : '#profit')
+      setArea(value)
+      setPopup('')
+      if (location.protocol !== 'about:') {
+        try { window.history.replaceState(null, '', '#' + value) } catch { /* Sandboxed previews can disallow URL edits. */ }
+      }
       window.scrollTo(0, 0)
     })
   }
@@ -63,9 +75,14 @@ export function Showcase({ bench }: { bench: Workbench }) {
     }
   }, [stage])
 
-  function reset(nextStore = store) {
+  function reset(nextStore = store, all = false) {
     transition(() => {
-      bench.reset?.()
+      if (all) {
+        bench.reset?.()
+        bench.trials.reset?.()
+        setSelectionVersion(value => value + 1)
+        setOrigin('巴西市场 · 3C 配件 · 合成数据')
+      }
       setStore(nextStore)
       setReport(undefined)
       setVersion(value => value + 1)
@@ -124,7 +141,7 @@ export function Showcase({ bench }: { bench: Workbench }) {
   }
 
   const show = (name: string) => transition(() => setPopup(name))
-  const title = popup === 'intro' ? '关于这个项目' : popup === 'trace' ? '调查轨迹与记录' :
+  const title = popup === 'roles' ? '岗位与技能' : popup === 'intro' ? '关于这个项目' : popup === 'trace' ? '调查轨迹与记录' :
     popup === 'reset' ? '重新开始体验？' : popup === 'bridge' ? '利润变动明细' : '商品收支明细'
 
   return <>
@@ -132,27 +149,35 @@ export function Showcase({ bench }: { bench: Workbench }) {
       <div className="brand"><i><ChartNoAxesCombined size={23} strokeWidth={2.5} /></i>ProfitOps <em>AI</em></div>
       <nav>
         {bench.live && <a href="./" className="full">完整工作台</a>}
-        <button onClick={() => show('intro')}><BookOpen size={16} />项目说明</button>
+        <button disabled={working} onClick={() => show('roles')}><UsersRound size={16} />岗位与技能</button>
+        <button className="introButton" aria-label="项目说明" onClick={() => show('intro')}><BookOpen size={16} /><span>项目说明</span></button>
         <a href={sourceUrl} target="_blank" rel="noreferrer" aria-label="GitHub 源码"><Github size={17} /><span>源码</span></a>
-        <button className="restart" disabled={working} onClick={() => job ? show('reset') : reset()}><RotateCcw size={15} />重新体验</button>
+        <button className="restart" aria-label="重新体验" disabled={working} onClick={() => show('reset')}><RotateCcw size={15} />重新体验</button>
       </nav>
     </div></header>
     <main className="wrap">
-      <div className="title">
+      <div className={'title' + (selection ? ' selectionTitle' : '')}>
         <div>
-          <div className="eyebrow"><span className="dot" />{bench.live ? '本地 API' : '交互回放'}<i />跨境电商经营分析</div>
-          <h1>{supply ? '预算有限，哪些商品要先补货？' : report && !report.anomaly ? '本期销售与利润表现' : '销售额涨了，利润为什么下滑？'}</h1>
-          <p>{report ? report.period.start_date + ' 至 ' + report.period.end_date + ' · 对比前 30 天' : '读取经营账本中'} · 合成数据 · USD</p>
+          <div className="eyebrow"><span className="dot" />{bench.live ? '本机 API' : '离线演示'}<i />{roles[area].name}</div>
+          <h1>{selection ? '首批试采，哪款新品值得投？' : supply ? '预算有限，哪些商品要先补货？' : report && !report.anomaly ? '本期销售与利润表现' : '销售额涨了，利润为什么下滑？'}</h1>
+          <p>{selection ? origin : (report ? report.period.start_date + ' 至 ' + report.period.end_date + ' · 对比前 30 天' : '读取经营账本中') + ' · 合成数据'} · USD</p>
         </div>
+        {selection ? <button className="secondary importButton" disabled={working || !report} onClick={() => show('import')}><FileUp size={17} />导入报表</button> :
         <label className="store"><Store size={17} /><select value={store} aria-label="选择店铺" disabled={working || !!job} title={job ? '重新体验可切换店铺' : '选择店铺'} onChange={event => reset(event.target.value)}>
           {stores.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-        </select><ChevronDown size={15} /></label>
+        </select><ChevronDown size={15} /></label>}
       </div>
       <div className="caseTabs" role="group" aria-label="选择经营案例">
-        <button disabled={working} aria-pressed={!supply} onClick={() => switchCase(false)}>利润调查</button>
-        <button disabled={working} aria-pressed={supply} onClick={() => switchCase(true)}>限额补货</button>
+        {areas.map(value => {
+          const Icon = roles[value].icon
+          return <button key={value} disabled={working} aria-pressed={area === value} onClick={() => switchCase(value)}><Icon size={16} />{roles[value].area}</button>
+        })}
       </div>
-      {report ? supply ? <Supply bench={bench} store={store} pending={setBusy} /> : <>
+      <div hidden={!selection || !report}>
+        <SelectionDesk key={selectionVersion} bench={bench} pending={setBusy} importing={popup === 'import'}
+          close={() => setPopup('')} origin={setOrigin} transition={transition} />
+      </div>
+      {report ? selection ? null : supply ? <Supply bench={bench} store={store} pending={setBusy} /> : <>
         <div className="workspace">
           <Ledger key={store} report={report} evidence={() => show('bridge')} />
           <article className="card assistant" ref={panel}>
@@ -233,10 +258,10 @@ export function Showcase({ bench }: { bench: Workbench }) {
         : <div className="card loading"><LoaderCircle className="spin" />正在加载合成账本</div>}
       <footer>ProfitOps AI · 梁钊 <span>{bench.live ? '本地工作台 · ' : '离线交互版 · '}投放与采购均为模拟</span></footer>
     </main>
-    {popup && <Dialog close={() => show('')} title={title}>
-      {popup === 'intro' ? <Intro live={bench.live} /> : popup === 'trace' && job ? <Trace bench={bench} job={job} decision={decision} receipt={receipt} /> :
-        popup === 'reset' ? <><p>{bench.live ? '当前页面将返回调查起点，保留演示库已有建议与审计记录。' : '清空本页的测算与操作记录，回到调查起点。'}</p>
-          <button className="primary" onClick={() => reset('')}>确认重新体验</button></> :
+    {popup && popup !== 'import' && <Dialog close={() => show('')} title={title}>
+      {popup === 'roles' ? <Roles current={area} enter={switchCase} /> : popup === 'intro' ? <Intro live={bench.live} /> : popup === 'trace' && job ? <Trace bench={bench} job={job} decision={decision} receipt={receipt} /> :
+        popup === 'reset' ? <><p>恢复合成样例，清空本页导入、调价和各场景的操作进度。{bench.live && '本机演示库已有提案、回执和审计记录仍会保留。'}</p>
+          <button className="primary" onClick={() => reset('', true)}>确认重新体验</button></> :
           report && <Evidence report={report} sku={popup} />}
     </Dialog>}
   </>

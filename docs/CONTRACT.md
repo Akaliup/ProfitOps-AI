@@ -151,6 +151,33 @@ Provider 外层由 `CircuitBreakerProvider` 计量并保护：连续可重试错
 
 工具统一返回 `{ok,data,error}`，Pydantic 校验输入与输出；权限在 Tool Registry 与业务处理器双层验证。当前注册 9 个工具；`get_profit_analysis`、`get_sku_breakdown` 与 `search_knowledge` 是面向模型的原生只读工具。前两者输入只有 `MetricsInput`（period/store_id），由服务端用可信账本调用既有 `fetch_metrics`/`build_report`/`analyze_drivers` 计算，模型不能提交 `RawMetrics` 或完整报告；`search_knowledge` 只接受 `{query,top_k}`，无 period 范围要求，返回可引用的 chunk_id。每个工具在 `/api/tools` 声明 `policy`：`safe`（只读、纯计算或仅写本系统提案）、`ask`（必须经人工审批后执行的模拟动作）、`deny`（外部系统副作用，注册表直接拒绝，当前未注册）。`ask` 工具由审批状态机与 approver 角色双重约束。模型可见工具另受 `LLM_TOOL_ALLOWLIST`、`effect`、`policy` 和角色四重限制；`create_recommendation` 虽为 `safe`，但 `effect=database_write`，不会暴露给模型。工具参数失败为 invalid_tool_input，执行失败保留代码和消息。
 
+## 新品选品与模拟试采
+
+页面默认进入 `#selection`。两个选品接口限定启用演示模式的 demo 租户，服务端校验 analyst 或 approver 身份。它们不读取外部平台，不调用生成模型。分析入口和负责人复核入口使用不同演示身份。
+
+1. `POST /api/demo/selection/evaluate` 的 JSON 为一个候选商品。必填文本为 `sku, name, category, supplier`。SKU 限 1–40 位字母、数字或点、下划线、连字符，首位须为字母或数字。其他文本最多 80 字。金额 `price, cost, freight, ads, rival_price` 是 0–10000000 的整数美分，售价、采购价和竞品中位价必须为正。其余必填值为 `fee_bps`（0–8000）、`units, previous`（两期各 30 天销量，0–1 亿）、`trend`（4–52 个 0–100 的整数）、`sellers`（1–100 万）、`lead_days`（1–365）、`moq`（1–10 万）、`quality`（0–100 整数百分数）及 `sources`（1–8 个来源摘要）。拒绝额外字段和非整数数值。
+2. LangGraph 按 `unit_economics → score_market → check_limits` 执行。返回 `policy=trial-v1`、`candidate`、`commission`、`contribution`、`margin_bps`、`break_even`、`lot_cost`、`scores`、`score`、`blocks`，以及对以上字段做规范化 SHA-256 得到的 `plan_hash`。佣金向上取整至美分。单件贡献为售价减采购、物流、广告和佣金。贡献率按基点向下取整。保本售价为采购、物流与广告之和除以扣佣后保留比例，向上取整。首批货款为采购价乘起订量。页面另列采购毛利率，仅扣采购价。
+3. `POST /api/demo/selection/propose` 接收 `{candidate, plan_hash}`，服务端重新计算并校验摘要。摘要不符返回 409 `trial_stale`。有任何拦截项返回 409 `trial_blocked`。通过后生成 `simulate_trial_purchase` 动作，计划保存于 `body.proposal.plan`。相同租户、账本范围与指纹、计划摘要复用原提案。店铺账本用于检测审批期间的变更，选品依据来自候选表。
+4. 复用 `/api/recommendations/{id}/approve|reject|execute`。审批和执行要求 approver，批准时复核计划及动作并写入 `body.approval.trial_hash`，执行再次比对。条款变更拒绝执行。执行继续要求幂等键，并受条件更新和唯一约束保护。`GET /api/recommendations/{id}` 回读 `execution.result.trial`，包含 `id`（TR 前缀）、`simulation=true`、`state=draft`、`plan_hash, sku, supplier, quantity, unit_cents, total_cents`。重复执行复用同一张草稿，外部调用为零。
+
+### 评分与门槛
+
+| 项目 | 计分方法 |
+| --- | --- |
+| 单件贡献 35 | 贡献率每满 1 个百分点计 1 分，限制到 0–35 |
+| 市场需求 25 | 本期每满 100 件计 1 分，上限 15。环比正增长每满 5% 计 1 分，上限 10，上期为零不加增长分 |
+| 搜索趋势 15 | 5 加首尾热度差除以 4 向下取整，限制到 0–15 |
+| 竞争环境 10 | 售价不高于竞品中位价得 6 分，超出但溢价不超过 10% 得 3 分。卖家数不超过 20 家加 4 分，21–50 家加 2 分 |
+| 供应稳定性 15 | 抽检合格率超过 89% 的部分每个百分点 1 分，上限 10。交期不超过 10 天加 5 分，11–20 天加 2 分 |
+
+拦截项依次为贡献率低于 15%（margin）、首批货款超过 200000 美分（budget）、抽检低于 90%（quality）、交期超过 30 天（delivery）、总分低于 60（score）。页面优先排列达标商品，再按总分、贡献额降序和 SKU 升序排列。达标且总分至少 80 建议优先试销，其余达标商品建议小批试销。浏览器离线版只用会话内编号关联方案和回执，不提供服务端身份校验或持久审计。
+
+### 选品报表
+
+浏览器通过 Papa Parse 和 read-excel-file 解析 UTF-8 CSV 或 XLSX 首张表，单文件至多 2 MiB、1,000 行，候选表至多 100 款。使用模板与列别名映射，遇到缺列、重复映射、冲突记录、无匹配 SKU 或无效数据整批停止，确认前不修改候选池。相同记录跳过。候选表按 SKU 替换全表，单行统一币种，金额至多两位小数，手填汇率为每单位原币兑换的 USD，最多六位小数，按十进制整数运算四舍五入到美分。USD 汇率为 1。
+
+FastMoss 风格表按 SKU 更新两期销量。Shopee 商品表按 SKU 更新竞品中位价和卖家数。订单表按订单号和 SKU 去重，以表内最后日期为第 0 天，汇总 0–29 日及 30–59 日完成数量，取消、退货、退款不计入。两种销量输入以最近确认为准。Google Trends 单关键词表按日期去重并排序，覆盖选中商品的热度。原始文件和订单号不随选品提案上传。报表数据不写入现有订单导入中心，也不更新利润调查或限额补货的演示账本。
+
 ## 交互演示的审批与限额补货
 
 - 经营调查以广告支出为主要影响项时，`POST /api/recommendations/{id}/approve` 可额外接收 `budget_review`，仅含整数 `adjustment_pct`（1 至 15）及 `lost_units`（0 至目标 SKU 本期销量）。普通批准仍可只传 `reason`，驳回不接收测算参数。审批人权限、证据和账本校验均保留。

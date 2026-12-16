@@ -791,21 +791,32 @@ def create_app(settings: Settings | None = None, *, inline_jobs: bool | None = N
 
     from .proposals import PriceProposalInput, ProposalScope, create_budget, create_price_review, create_replenishment
     from .supply import SupplyProposal, SupplyRequest, preview_supply, propose_supply
+    from .selection import Candidate, TrialProposal, evaluate_candidate, propose_trial
 
-    def check_supply_demo(actor):
+    def check_purchase_demo(actor):
         if not settings.demo_mode or actor.tenant_id != "demo":
-            raise DomainError("demo_disabled", "合成供应商仅限演示租户", 403)
+            raise DomainError("demo_disabled", "选品和模拟采购仅限演示租户", 403)
         require_role(actor, "analyst", "approver")
+
+    @app.post("/api/demo/selection/evaluate", tags=["demo"])
+    def evaluate_trial(payload: Candidate, actor: Actor = Depends(identity)):
+        check_purchase_demo(actor)
+        return evaluate_candidate(payload)
+
+    @app.post("/api/demo/selection/propose", tags=["demo"])
+    def propose_trial_purchase(payload: TrialProposal, request: Request, actor: Actor = Depends(identity)):
+        check_purchase_demo(actor)
+        return _run_proposal(propose_trial, payload, request, actor)
 
     @app.post("/api/demo/supply/preview", tags=["demo"])
     def preview_purchase(payload: SupplyRequest, actor: Actor = Depends(identity)):
-        check_supply_demo(actor)
+        check_purchase_demo(actor)
         with factory() as session:
             return preview_supply(session, actor, payload)
 
     @app.post("/api/demo/supply/propose", tags=["demo"])
     def propose_purchase(payload: SupplyProposal, request: Request, actor: Actor = Depends(identity)):
-        check_supply_demo(actor)
+        check_purchase_demo(actor)
         return _run_proposal(propose_supply, payload, request, actor)
 
     @app.post("/api/proposals/replenishment", tags=["workspace"])

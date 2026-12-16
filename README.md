@@ -2,9 +2,17 @@
 
 ## 交互演示
 
-Windows 双击 [start-interview.cmd](start-interview.cmd)，或运行 `python scripts/dev.py --interview --open-browser`。本机会为这次演示新建合成账本，关闭外部模型服务。可现场调整广告预算、验证亏损拦截，再按提案编号找回模拟采购草稿。
+Windows 双击 [start-interview.cmd](start-interview.cmd)，或运行 `python scripts/dev.py --interview --open-browser`。启动器会新建独立演示账本，关闭外部模型服务。打开「岗位与技能」可进入三条业务流程。
 
-运行 `python scripts/package_showcase.py` 可生成独立网页与上传包。详见[面试演示与网页发布指南](docs/INTERVIEW.md)，包含 90 秒操作顺序、预期数字和给 HR 的介绍。
+| 业务岗位 | 可以当场验证的决策 |
+| --- | --- |
+| [选品分析师](docs/skills/product-selection/SKILL.md) | 比较巴西市场 5 款合成 3C 商品。把充电器采购价调到 16.41 美元，看贡献率跌破 15% 后停止提案。恢复报价，复核 50 件试采草稿 |
+| [经营分析师](docs/skills/profit-investigation/SKILL.md) | 从账本追溯利润下滑，改变广告预算和销量假设，验证亏损拦截 |
+| [采购助理](docs/skills/inventory-replenishment/SKILL.md) | 按预算分配库存，模拟写入后丢失响应，凭编号回读并重复提交 |
+
+「导入报表」支持 CSV、XLSX 首张表、自动列映射、冲突检查和手填汇率换算。内置候选表、FastMoss 销量、Shopee 商品及订单、Google Trends 单关键词五类模板，均为离线适配。平台账号、实时数据和真实采购不在演示范围内。选品由可复核的五项规则评分，现场版提交后用 LangGraph 重算。三种业务岗位共用分析与审批权限体系。
+
+运行 `python scripts/package_showcase.py` 可生成独立网页与上传包。选中商品后可打印试采决策单、存为 PDF 或导出 JSON 明细。详见[面试演示与网页发布指南](docs/INTERVIEW.md)，包含 90 秒操作顺序、预期数字和给 HR 的介绍。
 
 ## Multi-store weekly intelligence
 

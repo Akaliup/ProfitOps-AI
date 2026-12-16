@@ -829,7 +829,9 @@ export default function App() {
                 <div className='flex items-center gap-2'><h3 className='text-sm font-medium'>待执行的模拟动作</h3><Badge variant='outline' className='text-[10px]'>SIMULATION ONLY</Badge></div>
                 {selected.action.margin_ok === false && <div className='mt-3 rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive'>毛利硬校验未通过。{selected.body.proposal?.margin_check?.text} 服务端会拒绝批准和模拟执行。</div>}
                 {selected.body.proposal?.diffs && <div className='mt-3 grid gap-2 sm:grid-cols-2'>{selected.body.proposal.diffs.map(diff => <div key={diff.item} className='rounded-lg border p-3 text-sm'><div className='text-xs text-muted-foreground'>{diff.item}</div><div className='text-muted-foreground line-through'>{diff.before}</div><div className='font-medium'>{diff.after}</div></div>)}</div>}
-                {selected.action.type === 'adjust_ad_budget' ? <div className='mt-3 flex items-center gap-6 rounded-lg border bg-muted/30 p-4'>
+                {selected.action.type === 'simulate_trial_purchase' && selected.body.proposal?.plan && 'candidate' in selected.body.proposal.plan ? <p className='mt-2 text-sm'>
+                  新品试采 · {selected.body.proposal.plan.candidate.supplier} · {selected.action.replenish_quantity} 件 · 采购金额 {money(selected.body.proposal.plan.lot_cost)} · 贡献率 {(selected.body.proposal.plan.margin_bps / 100).toFixed(2)}%
+                </p> : selected.action.type === 'adjust_ad_budget' ? <div className='mt-3 flex items-center gap-6 rounded-lg border bg-muted/30 p-4'>
                   <div><span className='text-xs text-muted-foreground'>参考日预算</span><strong className='mt-1 block text-xl font-semibold tabular-nums'>{money(selected.action.baseline_daily_budget)}</strong></div>
                   <ArrowRight className='size-4 text-muted-foreground' />
                   <div><span className='text-xs text-muted-foreground'>模拟新预算</span><strong className='mt-1 block text-xl font-semibold tabular-nums'>{money(selected.action.proposed_daily_budget)}</strong></div>

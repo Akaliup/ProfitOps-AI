@@ -1,6 +1,7 @@
 import { createRoot } from 'react-dom/client'
 import type { BudgetScenario, Requisition, SupplyPlan } from '../types'
 import { Showcase } from './Showcase'
+import { createTrialService } from './trialReplay'
 import { clock, forecast, type EventRow, type Investigation, type Receipt, type Workbench } from './model'
 
 const cases: Record<string, Investigation & { plans: Record<number, SupplyPlan> }> = JSON.parse(document.getElementById('samples')!.textContent!)
@@ -16,6 +17,7 @@ function record(action: string, actor = '审批负责人') {
 
 const demo: Workbench = {
   live: false,
+  trials: createTrialService(),
   reset() { orders.clear() },
   async supply(store, budget) { return cases[store].plans[budget] },
   async propose(store, plan) {

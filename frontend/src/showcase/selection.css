@@ -1,0 +1,228 @@
+.selectionTitle { padding: 26px 0 22px }
+.selectionTitle h1 { font-size: clamp(27px, 2.35vw, 34px); margin-block: 5px }
+.importButton { min-height: 40px; color: var(--blue); border-color: #ceddf9 }
+.caseTabs button { position: relative; border: none; gap: 8px }
+.caseTabs button[aria-pressed=true]::after { content: ''; position: absolute; bottom: -1px; inset-inline: 0; height: 3px; border-radius: 2px; background: var(--blue); view-transition-name: selected-case }
+.selectionGrid, .marketGrid { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(360px, 1fr); gap: 18px }
+.selectionGrid { align-items: start }
+.marketGrid { grid-column: 1 / -1; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) }
+.ranking, .quoteCard, .marketGrid article, .roleSheet, .importBox { overflow-wrap: anywhere }
+.ranking { display: flex; flex-direction: column; align-self: stretch }
+.rankHead { padding: 18px 23px 15px; gap: 6px }
+.rankHead h2, .trendTitle b, .roleSheet h3, .importPreview > strong, .importNotice { display: flex; align-items: center; gap: 10px }
+.rankHead h2 small { padding-left: 11px; border-left: 1px solid var(--line) }
+.categoryFilter { position: relative; max-width: 45%; font-size: 13px }
+.categoryFilter select { max-width: 100%; appearance: none; background: white; border: 1px solid var(--line); border-radius: 8px; padding: 6px 28px 6px 11px; text-overflow: ellipsis }
+.categoryFilter svg { position: absolute; top: calc(50% - 7px); right: 9px; pointer-events: none; color: var(--muted) }
+.rankRow { display: grid; grid-template-columns: 30px minmax(112px, 2.4fr) minmax(55px, 1fr) minmax(66px, 1fr) 46px 82px 14px; width: 100%; padding: 11px 21px; gap: 12px; text-align: right; align-items: center; font-size: 14px; font-weight: 500 }
+.rankRow > :first-child, .rankRow > :nth-child(6) { text-align: center }
+.rankRow > :nth-child(2) { text-align: left }
+.rankRow > :nth-child(3) { justify-self: center }
+.rankLabels { background: #f8fafe; color: var(--muted); font-size: 12px; padding-block: 9px; border-block: 1px solid #edf1f7 }
+.rankList { position: relative; display: flex; flex: 1; flex-direction: column; overflow: auto; max-height: 430px; scrollbar-width: thin }
+button.rankRow { min-height: 68px; flex: 1 0 auto; border-bottom: 1px solid #edf1f7; color: #22314c; transition: background .24s, box-shadow .24s, color .24s, transform .24s var(--ease) }
+button.rankRow:last-child { border-bottom: none }
+button.rankRow:hover:not(:disabled) { background: #f6f9ff; transform: none }
+button.rankRow:focus-visible { outline-offset: -4px }
+button.rankRow[aria-pressed=true] { background: #eef4ff; box-shadow: inset 3px 0 0 var(--blue) }
+button.rankRow:active:not(:disabled) { transform: scale(.993) }
+.place { color: #78849a; font-size: 13px }
+.rankProduct { display: flex; align-items: center; gap: 11px; font-weight: 600 }
+.rankProduct > span { min-width: 0 }
+.rankProduct small { font-weight: 500; font-size: 11px; letter-spacing: .025em; margin-top: 2px }
+.rankProduct i { background: #f1f5fb; color: #526786; border-radius: 11px; width: 38px; height: 38px; transition: transform .25s var(--ease), color .25s, background .25s }
+.rankRow:hover .rankProduct i { transform: scale(1.06) }
+.rankRow[aria-pressed=true] .rankProduct i { background: #dbe8ff; color: var(--blue) }
+.rankRow[aria-pressed=true] .place, .rankRow[aria-pressed=true] strong, .rankRow[aria-pressed=true] > svg:last-child { color: var(--blue) }
+.rankRow strong { font-size: 19px; font-weight: 670; letter-spacing: -.035em }
+.rankRow > svg:last-child { color: #95a2b8 }
+.spark { width: 88%; height: 36px; max-width: 78px; color: #5080ed; overflow: visible }
+.rankRow:has(.hold) .spark { color: #92a1b9 }
+.insight { display: flex; gap: 9px; align-items: center; padding: 14px 21px; margin-top: auto; background: #f8faff; border-top: 1px solid var(--line); font-size: 13px; animation: enter .32s var(--ease) backwards }
+.insight > svg { color: var(--blue); align-self: flex-start; margin-top: 1px }
+.insight p { font-size: 12px; margin-top: 3px; line-height: 1.65 }
+.insight .textAction { margin-left: auto; align-self: center; gap: 4px; flex-shrink: 0; font-size: 12px; padding: 7px 9px; background: #e8efff; border-radius: 8px }
+.verdict { font-size: 12px; font-weight: 550; background: #f0f4fa; color: #455779; justify-self: center; padding: 4px 9px; border-radius: 7px; transition: color .22s, background .22s }
+.verdict.top { background: #dfeaff; color: #174ecc }
+.verdict.hold, .blockList { background: #fff0f2; color: #b92643 }
+.quoteCard, .marketGrid article { padding: 21px 23px }
+.quoteCard { background: linear-gradient(140deg, #f3f7ff, #fff 46%); border-color: #d7e2fb; scroll-margin-top: 8px; view-transition-name: assistant }
+.quoteHead { gap: 12px }
+.quoteHead h2 { margin-top: 3px; font-size: 20px }
+.quoteHead > div:first-child > small, .scoreBadge, .scoreBadge small { color: #275acf; font-weight: 550 }
+.scoreBadge { flex-shrink: 0; text-align: right }
+.scoreBadge b { display: block; font-size: 31px; line-height: 1; letter-spacing: -.05em }
+.priceRow { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 16px }
+.priceRow label { min-width: 0; font-size: 12px; color: #54647f; font-weight: 500 }
+.usdInput { margin-top: 5px; display: flex; align-items: center; gap: 6px; background: white; border: 1px solid #d8e0ed; padding: 7px 11px; border-radius: 9px; color: #60708c; font-size: 15px; transition: border-color .24s, box-shadow .24s }
+.usdInput input { width: 100%; padding: 0; appearance: none; border: none; outline: none; font-size: 16px; line-height: 1.56; font-weight: 650; color: #142039; min-width: 0 }
+.usdInput:focus-within { border-color: var(--blue); box-shadow: 0 0 0 3px #2059ee15 }
+.usdInput:has([aria-invalid=true]) { border-color: var(--red) }
+.quoteCard > input[type=range] { margin: 14px 0 4px; width: 100%; height: 15px; cursor: ew-resize; accent-color: var(--blue) }
+.priceHint, .quoteFoot { gap: 8px; flex-wrap: wrap }
+.priceHint .textAction, .quoteFoot .textAction { font-size: 12px; gap: 5px }
+.economics, .marketStats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px }
+.economics { border-radius: 11px; padding: 13px 14px; background: #f1f6ff; margin: 15px 0 0; transition: background .24s }
+.economics.limited { background: #fff3f5 }
+.economics b, .marketStats b { display: block; font-size: 20px; letter-spacing: -.04em; line-height: 1.4; margin-top: 2px; font-weight: 650 }
+.economics b { color: #174ecc; font-size: clamp(17px, 1.45vw, 21px) }
+.limited b { color: var(--red) }
+.costs { color: #53627c }
+.costs summary span { float: right; font-weight: 600; color: #263957 }
+.costs p { margin-bottom: 12px }
+.batch { padding: 13px 0 14px; font-size: 13px; gap: 10px }
+.batch small { margin-top: 2px }
+.batch > div + div { text-align: right; flex-shrink: 0; max-width: 55% }
+.batch strong { font-size: 18px; letter-spacing: -.02em }
+.quoteFoot { margin-top: 13px }
+.blockList, .importNotice { padding: 10px 12px; gap: 8px; font-size: 13px; margin-bottom: 12px; border-radius: 10px }
+.blockList { display: flex; align-items: flex-start }
+.blockList svg { margin-top: 2px }
+.importNotice { color: #1c4ab6; background: #e6efff }
+.importNotice button { margin-left: auto; white-space: nowrap }
+.trialReview, .approvalFacts { display: grid; gap: 11px }
+.approvalFacts { margin-top: 15px; gap: 6px; font-size: 13px }
+.trialReview .textAction { justify-self: start }
+.trialReview textarea { min-height: 67px }
+.trialReview .result { color: #1846af }
+.trialReview .result small { white-space: pre-line }
+.marketGrid .row { gap: 10px }
+.marketGrid h2 { flex-shrink: 0 }
+.marketGrid .row small { text-align: right }
+.marketStats { margin-block: 19px 21px }
+.marketStats > div + div { border-left: 1px solid var(--line); padding-left: 16px }
+.marketStats b { margin-bottom: 3px }
+.trendTitle { font-size: 13px }
+.trendTitle b { color: #334360; gap: 6px; display: inline-flex }
+.trendTitle svg { color: var(--blue) }
+.trendPlot { position: relative; height: 105px; margin: 11px 6px 8px; color: var(--blue); border-bottom: 1px solid var(--line); background: repeating-linear-gradient(#ebeff7 0 1px, transparent 1px 50%) }
+.trendPlot svg, .trendPlot input { width: 100%; height: 100%; position: absolute; inset: 0; overflow: visible }
+.trendPlot input { opacity: 0; margin: 0; cursor: crosshair }
+.trendPlot:focus-within { outline: 2px solid #aec6ff; outline-offset: 4px }
+.trendPlot i { position: absolute; width: 7px; height: 7px; border-radius: 50%; background: white; border: 2px solid currentColor; transform: translate(-50%, -50%); transition: box-shadow .2s, background .2s }
+.trendPlot i.hot { box-shadow: 0 0 0 5px #2059ee20; background: currentColor }
+.factors > .row { margin-bottom: 10px }
+.factors summary { display: flex; align-items: center; gap: 13px; list-style: none; color: #455574; padding: 10px 0 }
+.factors summary::-webkit-details-marker { display: none }
+.factors summary i { height: 6px; border-radius: 4px; flex: 1; background: #edf1f9; justify-items: start }
+.factors summary i span { display: block; height: 6px; border-radius: 4px; background: #4578ef; transition: width .32s var(--ease); transform-origin: left }
+.factors summary span:nth-of-type(2) { min-width: 48px; text-align: right; font-size: 12px }
+.factors summary b { color: #142039; font-size: 14px }
+.factors summary svg { color: #7887a1; transition: transform .24s }
+.factors details[open] svg { transform: rotate(180deg) }
+.factors details:last-child { border: 0 }
+.factors details:last-child summary { color: var(--blue); justify-content: space-between; padding-bottom: 2px }
+.factors details:last-child small { margin-top: 8px }
+.formatTabs, .fileTools { display: flex; gap: 6px; flex-wrap: wrap }
+.formatTabs button { font-size: 12px; padding: 7px 9px; border-radius: 8px; border: 1px solid var(--line) }
+.formatTabs button[aria-pressed=true] { background: #edf3ff; color: var(--blue); border-color: #b4cbff }
+.formatInfo { margin: 13px 0 }
+.formatInfo p { font-size: 13px; margin: 4px 0 }
+.fileWell { position: relative; border: 1px dashed #acc2f6; background: #f6f9ff; color: var(--blue); border-radius: 12px; padding: 20px; display: grid; text-align: center; gap: 5px; justify-items: center; transition: background .22s, border .22s }
+.fileWell:hover, .fileWell:focus-within { background: #eaf1ff; border-color: var(--blue) }
+.fileWell input { opacity: 0; position: absolute; inset: 0; width: 100%; height: 100%; cursor: pointer }
+.fileTools { justify-content: space-between; margin: 12px 0 18px }
+.importPreview { background: #f6f9ff; padding: 15px; border-radius: 12px; margin: 10px 0 }
+.importPreview > strong { color: #1a4fc2; font-size: 13px }
+.updateList { max-height: 144px; overflow: auto; font-size: 12px; padding-block: 5px }
+.updateList > div { display: flex; gap: 12px; padding-block: 4px; justify-content: space-between }
+.importPreview button { margin-top: 13px }
+.jobGuide .result { margin-bottom: 15px; font-size: 13px }
+.jobGuide .result p { margin: 5px 0 0 }
+.roleSheet h3 { margin: 14px 0 6px; gap: 6px }
+.roleSheet h3 + p { margin: 5px 0 14px }
+.roleSheet li { margin-bottom: 5px; color: #465677 }
+@keyframes fillFactor { from { transform: scaleX(0) } }
+@keyframes traceTrend { from { clip-path: inset(0 100% 0 0) } to { clip-path: inset(-3px) } }
+.trendPlot svg { animation: traceTrend .5s var(--ease) backwards }
+.factors summary i span { animation: fillFactor .45s var(--ease) backwards }
+.rankRow, .rankHead, .quoteCard > *, .marketStats > div, .trialReview > *, .roleSheet > *, .importBox > *, .importNotice, .factors details, .trendTitle { animation: enter .34s var(--ease) backwards }
+.rankRow:nth-child(2), .quoteCard > :nth-child(2), .marketStats > :nth-child(2) { animation-delay: 40ms }
+.rankRow:nth-child(3), .marketStats > :nth-child(3) { animation-delay: 80ms }
+.rankRow:nth-child(4) { animation-delay: 120ms }
+.rankRow:nth-child(5) { animation-delay: 160ms }
+@supports (interpolate-size: allow-keywords) {
+  :root { interpolate-size: allow-keywords }
+  details::details-content { overflow: clip; block-size: 0; opacity: 0; transition: block-size .23s var(--ease), opacity .22s, content-visibility .23s allow-discrete }
+  details[open]::details-content { block-size: auto; opacity: 1 }
+}
+@media (max-width: 1120px) {
+  .selectionGrid { grid-template-columns: minmax(0, 1.65fr) minmax(340px, 1fr); gap: 14px }
+  .marketGrid { gap: 14px }
+  .rankRow { grid-template-columns: 28px minmax(100px, 2fr) 56px minmax(56px, 1fr) 38px 75px 10px; padding-inline: 14px; gap: 7px; font-size: 13px }
+  .rankLabels { font-size: 12px }
+  .rankProduct { gap: 7px }
+  .rankProduct i { width: 30px; height: 33px }
+  .rankHead, .quoteCard, .marketGrid article { padding-inline: 17px }
+}
+@media (min-width: 861px) and (max-width: 1000px) {
+  .rankRow { grid-template-columns: 23px minmax(118px, 2fr) 62px 32px 68px 10px; gap: 6px }
+  .rankRow > :nth-child(3) { display: none }
+}
+@media (max-width: 860px) {
+  .selectionGrid { grid-template-columns: minmax(0, 1fr); gap: 14px }
+  .marketGrid { grid-template-columns: minmax(0, 1fr) }
+  .rankHead { padding-block: 13px }
+  button.rankRow { min-height: 57px; padding-block: 8px }
+  .quoteCard, .marketGrid article { padding: 17px 20px }
+  .rankList { max-height: 350px }
+  .selectionTitle { padding: 19px 0 }
+  .quoteCard .economics b { font-size: 20px }
+  nav { gap: 16px }
+}
+@media (max-width: 620px) {
+  .insight { display: grid; grid-template-columns: 1fr auto; padding: 11px 13px; row-gap: 5px; font-size: 12px }
+  .insight > svg { display: none }
+  .insight > div { display: contents }
+  .insight p { grid-column: 1 / -1; grid-row: 2; margin-top: 0; font-size: 11px }
+  .insight .textAction { grid-column: 2; grid-row: 1; font-size: 11px; padding: 5px 6px }
+  nav { gap: 11px }
+  .introButton span { display: none }
+  .selectionTitle { padding: 15px 0 14px }
+  .selectionTitle h1 { font-size: clamp(21px, 6.2vw, 28px); margin: 9px 0 5px }
+  .importButton { position: absolute; top: 14px; right: 0; font-size: 12px; min-height: 31px; padding: 5px 10px; border-radius: 8px }
+  .caseTabs { gap: 21px }
+  .caseTabs button { gap: 5px }
+  .caseTabs svg { width: 14px }
+  .rankHead { padding: 12px 13px }
+  .rankHead h2, .marketGrid h2 { font-size: 16px }
+  .rankHead h2 small { padding-left: 8px; font-size: 11px }
+  .categoryFilter select { font-size: 12px; padding-block: 5px }
+  .rankRow { grid-template-columns: 23px minmax(0, 1.7fr) minmax(49px, .67fr) 32px 64px; padding-inline: 10px; gap: 6px; font-size: 12px }
+  .rankRow > :nth-child(3), .rankRow > :last-child { display: none }
+  .rankLabels { padding-block: 6px; font-size: 11px }
+  .rankRow strong { font-size: 16px }
+  .rankProduct i { width: 28px; height: 29px; border-radius: 8px }
+  .rankProduct svg { width: 16px }
+  .rankProduct small { font-size: 10px }
+  .place, .verdict { font-size: 11px }
+  .verdict { padding: 4px 6px }
+  .quoteCard, .marketGrid article { padding: 16px }
+  .quoteHead h2 { font-size: 18px }
+  .quoteCard .economics b, .marketStats b { font-size: 17px }
+  .marketStats > div + div { padding-left: 9px }
+  .marketStats small, .priceHint small { font-size: 11px }
+  .marketStats { margin-block: 15px 16px; gap: 5px }
+  .fileWell { padding: 15px 8px }
+  .jobGuide .choices button { font-size: 12px; padding: 8px 3px }
+}
+@media (max-width: 465px) {
+  .rankProduct i { display: none }
+  .rankRow { gap: 4px; grid-template-columns: 23px minmax(0, 1fr) 54px 28px 61px }
+  .rankRow > :first-child { font-size: 10px }
+  .rankRow .rankProduct { letter-spacing: -.025em }
+}
+@media (max-width: 370px) {
+  .caseTabs { justify-content: space-between; gap: 5px }
+  .brand { font-size: 16px }
+  nav { gap: 8px }
+  .rankRow { grid-template-columns: minmax(0, 1fr) 53px 28px 59px }
+  .rankRow > :first-child { display: none }
+  .quoteCard, .marketGrid article { padding: 13px }
+  .priceHint { gap: 4px }
+  .priceHint small { font-size: 10px }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after, details::details-content { animation: none !important; transition: none !important }
+}
+
